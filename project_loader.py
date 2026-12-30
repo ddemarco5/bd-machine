@@ -6,7 +6,7 @@ Schema (see example.yaml):
       work_dir: <path>         # required
       output_dir: <path>       # required
       fonts_dir: <path>        # required
-      profile: <str>           # required, name of a class in `constants` (e.g. "UBP_X700")
+      profile: <str>           # required, name of a PlayerProfile in `constants` (e.g. "UBP_X700")
       hdr: <bool>              # optional, default False
       hardsub: <bool>          # optional, default False
       encode_aud: <bool>       # optional
