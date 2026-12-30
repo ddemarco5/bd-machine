@@ -80,6 +80,66 @@ def _escape_filter_path(path) -> str:
     option = re.sub(r"([\\':])", r"\\\1", path.absolute().as_posix())
     return re.sub(r"([\\'\[\],;])", r"\\\1", option)
 
+# Differences smaller than this (in ms) are normal, and not noticeable
+MIN_AUDIO_OFFSET = 10
+
+def _read_start(src, stream, ui_manager: UIManager) -> float | None:
+    """When a stream such as "a:0" starts, in ms. None if there's no such stream."""
+    starts = []
+    def add_start(line):
+        try:
+            starts.append(float(line.rstrip(",")) * 1000)
+        except ValueError: # "N/A", or a warning
+            ui_manager.log(line)
+
+    _run(["ffprobe", "-v", "error",
+          "-select_streams", stream,
+          "-show_entries", "stream=start_time",
+          "-of", "csv=p=0",
+          src.absolute()], ui_manager, f"Reading the start time of {src.name}", on_line=add_start)
+    return starts[0] if starts else None # transport streams list it twice
+
+def read_audio_offset(file, work_dir, ui_manager: UIManager) -> float | None:
+    """When a file's audio starts compared to its video, in ms. None if unknown."""
+    if not file.audio_info.video_tracks:
+        # There's nothing to compare with, so go by the audio's own timing
+        return read_muxed_audio_start(file, work_dir, ui_manager)
+    video = _read_start(file.aud_src, "v:0", ui_manager)
+    audio = _read_start(file.aud_src, f"a:{file.aud_track}", ui_manager)
+    return None if video is None or audio is None else audio - video
+
+def read_muxed_audio_start(file, work_dir, ui_manager: UIManager) -> float | None:
+    """When the source's audio starts after mkvmerge copies it without the video, in ms.
+    None if mkvmerge can't read it.
+
+    Some containers keep their start and others don't, so this tries it on the first minute.
+    """
+    sample = work_dir / f"start{file.number}.mka"
+    end = 60 + max(0, int((file.aud_offset or 0) / 1000))
+    # mkvmerge can't split FLAC, so that takes the whole track
+    is_flac = file.audio_info.audio_tracks[file.aud_track].format == "FLAC"
+    split = [] if is_flac else ["--split", f"parts:00:00:00-{end // 3600:02}:{end // 60 % 60:02}:{end % 60:02}"]
+    _run_mkvtool(["mkvmerge",
+                  "--output", sample.absolute(),
+                  "--audio-tracks", str(file.get_aud_tracknum_absolute()),
+                  "--no-video", "--no-subtitles", "--no-chapters", "--no-attachments",
+                  *split,
+                  file.aud_src.absolute()], ui_manager, f"Checking the audio of {file.title}", show_progress=False)
+    try:
+        return _read_start(sample, "a:0", ui_manager)
+    except PipelineError: # ffprobe can't open a file without any tracks
+        return None
+    finally:
+        sample.unlink(missing_ok=True)
+
+def _audio_sync(file, ui_manager: UIManager) -> int:
+    """How many ms to move the audio by when muxing, to start as far from the video as in the source."""
+    if file.aud_offset is None or file.aud_start is None:
+        return 0
+    video = _read_start(file.vid_enc, "v:0", ui_manager) or 0
+    sync = round(video + file.aud_offset - file.aud_start)
+    return sync if abs(sync) >= MIN_AUDIO_OFFSET else 0
+
 def encode_audio(file, out_path, profile, ui_manager: UIManager) -> Path:
     filename = "aud" + str(file.number) + ".mkv"
     
@@ -89,6 +149,8 @@ def encode_audio(file, out_path, profile, ui_manager: UIManager) -> Path:
         "-q:a", profile.audio_qual,
         "-ac", "2",
         "-map", "a:" + str(file.aud_track),
+        # Whether ffmpeg keeps the offset depends on the container. Always start at 0, mux_mkv adds it back
+        "-af", "asetpts=PTS-STARTPTS",
         "-map_metadata", "-1",
     ], out_path / filename)
     _run_ffmpeg(command, ui_manager, f"Encoding audio for {file.title}", file.duration_src)
@@ -402,6 +464,9 @@ def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path
         lang = "en"
     else:
         lang = "en_US"
+    sync = _audio_sync(file, ui_manager)
+    if sync:
+        print(f"Moving the audio by {sync} ms to keep it in sync")
     command = [
         "mkvmerge",
         "--ui-language", lang,
@@ -422,6 +487,7 @@ def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path
         "--track-name", f"{aud_track}:",
         "--default-track-flag", aud_track,
         "--no-video", "--no-subtitles", "--no-chapters", "--no-attachments",
+        *(["--sync", f"{aud_track}:{sync}"] if sync else []),
         "--language", f"{aud_track}:{file.aud_lang}", # audio track
         "(", file.aud_enc.absolute(), ")",
     ]

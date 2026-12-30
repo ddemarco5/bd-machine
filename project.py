@@ -341,6 +341,14 @@ class Project:
                 "'aud_lang: \"eng\"'), or add a language tag to the audio track itself:",
                 *(f"  - {u}" for u in unknown)]))
 
+    def _find_audio_offsets(self):
+        for file in self.files:
+            file.aud_offset = read_audio_offset(file, self.workdir, self.ui)
+            offset = round(file.aud_offset or 0)
+            if abs(offset) >= MIN_AUDIO_OFFSET:
+                print(f"{file.title}: the audio starts {abs(offset)} ms {'after' if offset > 0 else 'before'} "
+                      "the video, recorded the offset to keep them in sync")
+
     def scan_files(self):
         #self.total_duration = 0
         # Loop through the files and gather MediaInfo
@@ -385,6 +393,7 @@ class Project:
         self._choose_subtitles()
         self._check_track_numbers()
         self._set_languages()
+        self._find_audio_offsets()
 
         # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on
         profile_5 = [str(file.vid_src) for file in self.files if self.keeps_hdr(file)
@@ -644,9 +653,15 @@ class Project:
                         ui_manager=self.ui)
                     # Set the track to 0 for the new file
                     file.aud_track = 0
+                    file.aud_start = 0
                     print(f"Saved DTS elementary stream to {file.aud_enc}")
                 else:
                     print(f"Audio track of type {audformat} is valid, continuing")
+                    file.aud_start = read_muxed_audio_start(file, self.workdir, self.ui)
+                    if file.aud_start is None:
+                        raise PipelineError(f"{file.title}: mkvmerge can't read audio track {file.aud_track} of {file.aud_src}, "
+                                            "so the output would be silent. Set 'encode_aud: true' in the YAML to re-encode it, "
+                                            "or remux the file to .mkv first")
             else:
                 if supported:
                     print(f"{audformat} is supported, but we've been asked to encode the audio")
@@ -661,6 +676,7 @@ class Project:
                             ui_manager=self.ui)
                 # Set the track to 0 for the new file
                 file.aud_track = 0
+                file.aud_start = 0
                 print(f"Saved encoded audio to {file.aud_enc}")
             self.save()
                 

@@ -1,5 +1,6 @@
 """Whole projects run through the real ffmpeg and MKVToolNix, on generated clips."""
 
+import array
 import os
 import re
 import struct
@@ -14,6 +15,7 @@ from pymediainfo import MediaInfo
 
 import constants
 import preflight
+from errors import PipelineError
 from project_loader import build_project_from_yaml
 from ui import PlainUI
 
@@ -232,6 +234,75 @@ files: [{{name: Movie, vid_src: "{(clips / 'black_hdr.mkv').as_posix()}", hardsu
     assert (video.transfer_characteristics, video.bit_depth) == ("BT.709" if options else "PQ", 10)
     assert centre_brightness(proj.files[0].vid_enc) < 50 # it's shown at the bottom
     assert proj.files[0].hardsub_enc.name == "hsub1.mks"
+
+
+def beep_time(video):
+    """When the beep starts, in seconds after the first frame of the video."""
+    sound = array.array("f", ffmpeg("-copyts", "-i", video, "-map", "0:a", "-af", "aresample=48000:async=1:first_pts=0",
+                                    "-ac", 1, "-f", "f32le", "-"))
+    start = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=start_time", "-of", "csv=p=0",
+                            str(video)], capture_output=True, text=True, check=True).stdout
+    # Transport streams list it twice
+    return next(i for i, sample in enumerate(sound) if abs(sample) > 0.05) / 48_000 - float(start.split()[0])
+
+
+@pytest.mark.parametrize("offset", [0.5, -0.5])
+@pytest.mark.parametrize("container, codec, handling", [
+    ("mkv", "ac3", "keep"), ("mp4", "ac3", "keep"), ("ts", "ac3", "keep"), ("m2ts", "ac3", "keep"), ("mp4", "aac", "keep"),
+    ("mkv", "ac3", "encode"), ("mp4", "ac3", "encode"), ("ts", "ac3", "encode"),
+    ("mkv", "dca", "extract"), ("ts", "dca", "extract"),
+])
+def test_audio_stays_in_sync(container, codec, handling, offset, capsys):
+    source = f"source.{container}"
+    # The beep starts 2 seconds into the audio
+    ffmpeg("-itsoffset", max(0, -offset), "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=4",
+           "-itsoffset", max(0, offset), "-f", "lavfi", "-i", "aevalsrc='gte(t,2)*sin(3000*t)/2':sample_rate=48000:duration=4",
+           "-map", 0, "-map", 1, "-c:v", "libx264", "-c:a", codec, "-ac", 2, "-strict", -2, source)
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700, encode_aud: {str(handling == 'encode').lower()}}}
+files: [{{name: Movie, vid_src: {source}, aud_lang: en}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_files()
+    [file] = proj.files
+    if handling == "extract": # ffmpeg can't make DTS-HD
+        file.audio_info.audio_tracks[0].other_format = ["DTS-HD"]
+        proj.profile = replace(proj.profile, supported_audio_codecs=("DTS",))
+    proj.process_audio()
+    proj.extract_subs_and_fonts()
+    proj.encode_vid(file, 35.0)
+    proj.finalize_file(file)
+    assert file.aud_enc == Path({"keep": source, "encode": "work/aud1.mkv", "extract": "work/aud1.dts"}[handling])
+    assert beep_time(source) == pytest.approx(2 + offset, abs=0.03)
+    assert beep_time(file.final) == pytest.approx(2 + offset, abs=0.03)
+    assert f"ms {'after' if offset > 0 else 'before'} the video" in capsys.readouterr().out
+    assert not list(Path("work").glob("start*"))
+
+
+@pytest.mark.parametrize("name, expected", [("audio.mka", 500), ("audio.flac.mka", 500), ("audio.ac3", 0), ("audio.ts", 0)])
+def test_audio_files_use_their_own_timing(clips, name, expected):
+    ffmpeg("-itsoffset", 0.5, "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "flac" if "flac" in name else "ac3", name)
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}}
+files: [{{name: Movie, vid_src: "{(clips / 'sdr.mkv').as_posix()}", aud_src: {name}, aud_lang: en}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_files()
+    assert proj.files[0].aud_offset == pytest.approx(expected, abs=1)
+
+
+def test_audio_missing_from_the_output_is_noticed():
+    """mkvmerge doesn't find the AC-3 that ffmpeg writes to .mpg, and only warns about it."""
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2", "-f", "lavfi", "-i", "sine=duration=2",
+           "-c:v", "mpeg2video", "-c:a", "ac3", "video.mpg")
+    Path("show.yaml").write_text("""
+project: {work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}
+files: [{name: Movie, vid_src: video.mpg, aud_lang: en}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_files()
+    with pytest.raises(PipelineError, match="would be silent"):
+        proj.process_audio()
 
 
 def test_audio_of_unknown_size_keeps_its_offset():

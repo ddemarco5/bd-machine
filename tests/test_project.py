@@ -133,6 +133,31 @@ def test_audio_of_unknown_size_is_measured(make_project, media, monkeypatch, kno
     assert proj.files[0].aud_src == Path("video.mkv")
 
 
+@pytest.mark.parametrize("offset, message", [
+    (500.4, "01 - Pilot: the audio starts 500 ms after the video"),
+    (-20, "01 - Pilot: the audio starts 20 ms before the video"),
+    (5, None),
+    (None, None),
+])
+def test_audio_offsets_are_recorded(make_project, media, capsys, offset, message):
+    media.audio_offset = offset
+    file = scanned(make_project())
+    assert file.aud_offset == offset
+    printed = capsys.readouterr().out
+    assert message in printed if message else "the audio starts" not in printed
+
+
+def test_audio_that_mkvmerge_cannot_read(make_project, media):
+    media.audio_start = None
+    proj = make_project()
+    proj.scan_files()
+    with pytest.raises(PipelineError, match="would be silent. Set 'encode_aud: true'"):
+        proj.process_audio()
+    proj.encode_aud = True
+    proj.process_audio()
+    assert proj.files[0].aud_start == 0
+
+
 def test_unknown_audio_languages_are_listed(make_project, media):
     media["a.mkv"] = media["b.mkv"] = media_info(audio_tracks=[audio(language=None)])
     proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"})

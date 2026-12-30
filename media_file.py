@@ -65,6 +65,10 @@ class MediaFile:
         # audio track usage identifier
         self.aud_track = aud_track
         self.audio_info = None
+        # When the audio starts compared to the video in the source, and when the audio we're
+        # muxing starts, both in ms, or None if unknown. Set by Project.scan_files and process_audio
+        self.aud_offset = None
+        self.aud_start = None
         # Languages to tag the tracks with. Project.scan_files copies them from the
         # source, unless they were given
         self.aud_lang = aud_lang

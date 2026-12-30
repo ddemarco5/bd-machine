@@ -49,25 +49,6 @@ directory.
 **Suggested fix:** put each project's files in `work_dir/<project name>/`, including the test
 encodes.
 
-### 11. Some audio loses its offset from the video
-
-Audio that starts later than the video is moved to the start, putting it out of sync by that
-amount. Measured with audio that starts 0.5 seconds late:
-
-| Source | What happens to the audio | Offset |
-| --- | --- | --- |
-| `.mp4` | kept as it is | lost |
-| `.ts` | re-encoded | lost |
-| `.mkv` | DTS core extracted from DTS-HD | lost |
-| `.mkv`, `.ts` | kept as it is | fine |
-| `.mkv`, `.mp4` | re-encoded | fine |
-
-**Where:** `mux_mkv`, `encode_audio` and `extract_elementary_dts_audio` in `commands.py`
-
-**Workaround:** remux `.mp4` and `.ts` sources to `.mkv` first. There's none for DTS-HD.
-
-**Suggested fix:** read the offset when scanning, and pass it to mkvmerge with `--sync`.
-
 ### 12. Burned in image subtitles are far too bright in HDR
 
 PGS and VobSub are drawn at the top of the PQ range, about 10,000 nits. Text subtitles are

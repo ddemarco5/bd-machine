@@ -276,6 +276,7 @@ def test_audio_is_measured_by_its_packets(monkeypatch):
 def mux(tools, hardsub_global=False, **file):
     file = SimpleNamespace(**dict(output_filename="01 - Pilot.mkv", vid_enc=Path("vid1.mkv"), aud_enc=Path("video.mkv"),
                                 sub_enc=Path("video.mkv"), hardsub_enc=None, aud_lang="ja", sub_lang="pt-BR",
+                                aud_offset=None, aud_start=None,
                                 get_vid_tracknum_absolute=lambda: 0, get_aud_tracknum_absolute=lambda: 1,
                                 get_sub_tracknum_absolute=lambda: 5) | file)
     return commands.mux_mkv(file, Path("out"), MagicMock(), hardsub_global), tools.commands[-1]
@@ -297,6 +298,20 @@ def test_mux_sets_the_languages_on_the_chosen_tracks(tools):
 def test_mux_includes_soft_subtitles(tools, hardsub_global, file, expected):
     _, command = mux(tools, hardsub_global, **file)
     assert ("--subtitle-tracks" in command) == expected
+
+
+@pytest.mark.parametrize("offset, start, video, sync", [
+    (500, 500, 0, None), # already there
+    (500, 0, 0, "1:500"),
+    (-500, 0, 0, "1:-500"),
+    (-500, 0, 500, None), # the video starts later instead
+    (-5, 0, 0, None), # too small to matter
+    (None, None, 0, None),
+])
+def test_mux_restores_the_audio_offset(tools, monkeypatch, offset, start, video, sync):
+    monkeypatch.setattr(commands, "_read_start", lambda *_: video)
+    _, command = mux(tools, aud_offset=offset, aud_start=start)
+    assert (option(command, "--sync") if "--sync" in command else None) == sync
 
 
 def test_mux_writes_to_the_output_dir(tools):

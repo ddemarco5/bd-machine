@@ -51,6 +51,7 @@ class FakeMedia(dict):
     def __init__(self):
         super().__init__()
         self.parsed = []
+        self.audio_offset = self.audio_start = 0 # in ms, None if unknown
 
     def parse(self, path):
         self.parsed.append(Path(path).name)
@@ -76,6 +77,8 @@ def tools(monkeypatch):
 def media(monkeypatch):
     fake = FakeMedia()
     monkeypatch.setattr(project_module, "MediaInfo", SimpleNamespace(parse=fake.parse))
+    monkeypatch.setattr(project_module, "read_audio_offset", lambda *_: fake.audio_offset)
+    monkeypatch.setattr(project_module, "read_muxed_audio_start", lambda *_: fake.audio_start)
     return fake
 
 
