@@ -1,4 +1,5 @@
 import sys
+from errors import PipelineError
 from project_loader import build_project_from_yaml
 from ui import UIManager
 from ui_redirector import PrintRedirector
@@ -34,6 +35,10 @@ if __name__ == "__main__":
                 ui.update_status("Handling Ctrl-C — shutting down...")
                 ui.log("Interrupted by user (Ctrl-C). Exiting cleanly.")
                 exit_code = 130
+            except PipelineError as e:
+                ui.update_status("Failed, see the log above")
+                ui.log(f"ERROR: {e}")
+                exit_code = 1
         finally:
             redirector.stop()
 

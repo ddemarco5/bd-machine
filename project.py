@@ -14,6 +14,7 @@ from enum import Enum, auto
 import constants
 from commands import *
 from episode import Episode
+from errors import PipelineError
 from models import Model,ModelType
 from source import Source
 from ui import UIManager
@@ -133,8 +134,7 @@ class Project:
     def set_fonts_dir(self, fontdir):
         # font dir cannot be the same as workdir due to an ffmpeg interaction
         if Path(fontdir) == self.workdir:
-            print("Fonts directory and workspace directory cannot be identical")
-            exit(1)
+            raise PipelineError("Fonts directory and workspace directory cannot be identical")
         self.fonts_dir = self._ensure_dir(fontdir, "fonts")
 
     def set_all_audio_tracks(self, tracknum):
@@ -165,7 +165,7 @@ class Project:
         for s in self.sources:
             if s.name == name:
                 return s
-        assert False, "Could not find source of this name"
+        raise PipelineError(f"Could not find a source named '{name}'")
       
     # The money, we'll bisect our crf taking into account the percentage from various sources  
     def calc_target_crf(self):
@@ -212,8 +212,7 @@ class Project:
                 print(f"{data_usage/1000:.3f}kB, or {data_usage_perc:.3f}% of the total disc capacity")
                 print("(should be less than 100 due to audio/sub stream sizes)")
         else:
-            print("problem, could not converge")
-            exit(1)
+            raise PipelineError("Could not converge on a starting crf")
 
         return self._snap_crf(result.root)
 
@@ -331,7 +330,6 @@ class Project:
             print(f"Parsing vid source {e.vid_src}")
             e.media_info = MediaInfo.parse(e.vid_src)
             # print(e.media_info.to_json())
-            # exit()
             e.aud_src, e.audio_info = self._resolve_stream(e, "audio", e.aud_src, e.audio_info)
             e.sub_src, e.sub_info = self._resolve_stream(e, "sub", e.sub_src, e.sub_info)
             # Either hardsub option on its own is enough to ask for a hardsub
@@ -504,22 +502,16 @@ class Project:
         print(f"Encoding video {ep.ep_num} - {ep.ep_name}")
         self.ui.update_episode(ep, len(self.episodes))
         self.ui.update_status(f"Encoding video with {self._rate_str(crf)}")
-        result = self._run_encode(ep, crf, self.workdir)
-        if not result:
-            print("fatal error encoding video")
-            exit(1)
-        ep.vid_enc = result
+        ep.vid_enc = self._run_encode(ep, crf, self.workdir)
 
         print(f"Saved encoded video to {ep.vid_enc}")
         self.ui.update_episode_progress(100.0)
         self.save()
         
     def finalize_episode(self, ep: Episode):
-            ret = mux_mkv(ep, self.outputdir, ui_manager=self.ui, hardsub_global=self.hardsub_all)
-            if ret:
-                print(f"Marked episode {ep.ep_name} as finalized")
-                ep.final = ret
-                self.save()
+        ep.final = mux_mkv(ep, self.outputdir, ui_manager=self.ui, hardsub_global=self.hardsub_all)
+        print(f"Marked episode {ep.ep_name} as finalized")
+        self.save()
 
     
     # Run this to build a baseline crf dataset and write it to a file as well
@@ -560,10 +552,7 @@ class Project:
                             #start_time=300, # start after openings
                             stop_time="01:00:00")
                             #stop_time="00:05:00") # Low value for testing
-                if not result.is_file():
-                    print("fatal error encoding video")
-                    exit(1)
-        
+
                 info = MediaInfo.parse(result)
                 
                 # Uncomment for some extra debug info if need be
@@ -571,16 +560,14 @@ class Project:
         
                 bitrate = info.video_tracks[0].bit_rate
                 
-                if bitrate is not None:
-                    # Add the data to our source object
-                    ep.source.model.add_data_point(crf, bitrate)
-                    self.save()
-                    print(f"crf: {crf}\nbitrate: {bitrate}")
-                    # Delete our file to prepare for next loop iteration
-                    os.remove(result.absolute())
-                else:
-                    print("Error reading bitrate from file, critical failure")
-                    exit(1)
+                if bitrate is None:
+                    raise PipelineError(f"Couldn't read the bitrate of the profiling encode {result}")
+                # Add the data to our source object
+                ep.source.model.add_data_point(crf, bitrate)
+                self.save()
+                print(f"crf: {crf}\nbitrate: {bitrate}")
+                # Delete our file to prepare for next loop iteration
+                os.remove(result.absolute())
             
     @staticmethod
     def _audio_codec_name(track):
@@ -594,32 +581,22 @@ class Project:
         # First loop either encodes the audio or validates the codec
         for e in self.episodes:
             # print(e.media_info.audio_tracks[e.aud_track].to_data())
-            # exit()
             if e.aud_enc:
                 print("Encoded audio file found, skipping encode...")
                 continue
             # Check our audio format and take the appropriate action
-            if e.audio_info is not None:
-                audinfo = e.audio_info
-            else:
-                assert False, "We should really never hit here"
-                print(e.audio_info)
-                audinfo = MediaInfo.parse(e.aud_src)
-            audformat = self._audio_codec_name(audinfo.audio_tracks[e.aud_track])
-            audformat_other = audinfo.audio_tracks[e.aud_track].other_format[0]
+            track = e.audio_info.audio_tracks[e.aud_track]
+            audformat = self._audio_codec_name(track)
+            audformat_other = track.other_format[0]
             supported = audformat in self.profile.supported_audio_codecs
             if supported and not self.encode_aud:
                 if audformat == "DTS" and audformat_other != "DTS":
                     print(f"Fancy DTS \"{audformat_other}\" detected, extracting elementary DTS")
                     self.ui.update_status(f"Extracting DTS for episode {e.ep_num}")
-                    result = extract_elementary_dts_audio(e,
+                    e.aud_enc = extract_elementary_dts_audio(e,
                         out_path=self.workdir,
                         profile=self.profile,
                         ui_manager=self.ui)
-                    if not result:
-                        print("Fatal error encoding audio")
-                        exit(1)
-                    e.aud_enc = result
                     # Set the track to 0 for the new file
                     e.aud_track = 0
                     print(f"Saved DTS elementary stream to {e.aud_enc}")
@@ -632,16 +609,11 @@ class Project:
                     print(f"{audformat} isn't in the list of supported codecs, {self.profile.supported_audio_codecs}")
                 print(f"Encoding episode {e.ep_num} audio")
                 self.ui.update_status(f"Encoding audio for episode {e.ep_num}")
-                result = encode_audio(e,
+                # save audio file to episode class
+                e.aud_enc = encode_audio(e,
                             out_path=self.workdir,
                             profile=self.profile,
                             ui_manager=self.ui)
-                # save audio file to episode class
-                if not result:
-                    print("Fatal error encoding audio")
-                    exit(1)
-
-                e.aud_enc = result
                 # Set the track to 0 for the new file
                 e.aud_track = 0
                 print(f"Saved encoded audio to {e.aud_enc}")
@@ -661,7 +633,6 @@ class Project:
                 e.aud_enc = e.aud_src
             # print(e.aud_enc)
             # print(audio_info.audio_tracks[0].to_data())
-            # exit()
             self.total_audio_size += e.audio_info.audio_tracks[e.aud_track].stream_size
         
         print(f"Processed all audio with a total stream size of {self.total_audio_size} bytes")
@@ -672,7 +643,7 @@ class Project:
         self.total_project_size = 0
         for e in self.episodes:
             if not e.final:
-                print(f"ERROR, episode {e.ep_num} hasn't been finalized")
+                raise PipelineError(f"Episode {e.ep_num} hasn't been finalized")
             self.total_project_size += MediaInfo.parse(e.final).tracks[0].file_size
         
         print(f"Total project size is {self.total_project_size} bytes")
@@ -778,8 +749,7 @@ class Project:
                     if self.last_percent_off <= 0:
                         print(f"Stalled at CRF {self.current_crf} (undersized by {self.last_percent_off*100:.2f}%). Accepting as final.")
                         return True
-                    print(f"Still oversized at the maximum CRF of {self.current_crf}, this project can't fit the disc")
-                    exit(1)
+                    raise PipelineError(f"Still oversized at the maximum CRF of {self.current_crf}, this project can't fit the disc")
 
         print(f"Encoding the project with {self._rate_str(self.current_crf)}, last attempted was {self.last_attempted_crf}")
         self.encode_episodes(self.eps_to_process, self.current_crf)
@@ -870,15 +840,14 @@ class Project:
                     passes += 1
                     self.save()
                     if passes >= constants.MAX_PASSES and not self._on_target():
-                        print(f"Still off by {self.last_percent_off*100:.2f}% after {passes} passes, stopping here.")
-                        print("The last pass is in the output directory. Run the project again to keep trying.")
-                        exit(1)
+                        raise PipelineError(
+                            f"Still off by {self.last_percent_off*100:.2f}% after {passes} passes, stopping here. "
+                            "The last pass is in the output directory. Run the project again to keep trying.")
                 self.project_state = self.state.DONE
                 self.save()
                 continue
             else:
-                print("invalid state")
-                exit(1)
+                raise PipelineError(f"Don't know how to continue from project state {self.project_state}")
 
         print(f"Yay we're done after {self.num_iterations} tries")
         self.ui.update_status("Complete!")

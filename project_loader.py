@@ -38,13 +38,14 @@ import yaml
 
 import constants
 from episode import Episode
+from errors import PipelineError
 from project import Project
 
 
 def _resolve_constant(kind, name):
     resolved = getattr(constants, name, None)
     if resolved is None:
-        raise ValueError(f"Unknown {kind} '{name}' (no such attribute in constants.py)")
+        raise PipelineError(f"Unknown {kind} '{name}' (no such attribute in constants.py)")
     return resolved
 
 
@@ -72,29 +73,29 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
 
     # Validate file extension
     if yaml_path.suffix.lower() not in ('.yaml', '.yml'):
-        raise ValueError(f"{yaml_path}: not a YAML file (expected .yaml or .yml extension)")
+        raise PipelineError(f"{yaml_path}: not a YAML file (expected .yaml or .yml extension)")
 
     with yaml_path.open("r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
     if not isinstance(config, dict):
-        raise ValueError(f"{yaml_path}: top-level YAML must be a mapping")
+        raise PipelineError(f"{yaml_path}: top-level YAML must be a mapping")
 
     proj_cfg = config.get("project")
     if not proj_cfg:
-        raise ValueError(f"{yaml_path}: missing required 'project' section")
+        raise PipelineError(f"{yaml_path}: missing required 'project' section")
 
     unknown = set(proj_cfg) - PROJECT_KEYS
     if unknown:
-        raise ValueError(f"{yaml_path}: 'project' has unknown keys: {sorted(unknown)}")
+        raise PipelineError(f"{yaml_path}: 'project' has unknown keys: {sorted(unknown)}")
 
     episodes_cfg = config.get("episodes") or []
     if not isinstance(episodes_cfg, list):
-        raise ValueError(f"{yaml_path}: 'episodes' must be a list")
+        raise PipelineError(f"{yaml_path}: 'episodes' must be a list")
 
     sources_cfg = config.get("sources") or []
     if not isinstance(sources_cfg, list):
-        raise ValueError(f"{yaml_path}: 'sources' must be a list")
+        raise PipelineError(f"{yaml_path}: 'sources' must be a list")
 
     # --- Project-level setup (mirrors setup_and_run_project) ---
     # Use the YAML filename (without extension) as the project name.
@@ -126,7 +127,7 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     for ep in episodes_cfg:
         unknown = set(ep) - ep_params - yaml_only - {"ep_num", "vid_src"}
         if unknown:
-            raise ValueError(
+            raise PipelineError(
                 f"{yaml_path}: episode {ep.get('ep_num')!r} has unknown keys: {sorted(unknown)}"
             )
         kwargs = {k: v for k, v in ep.items() if k in ep_params and k not in reserved}

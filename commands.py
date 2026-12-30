@@ -3,15 +3,30 @@ import re
 from pathlib import Path
 
 import constants
+from errors import PipelineError
 from ui import UIManager
 from ui_redirector import FFmpegOutputHandler
 
 
-def _run(command, ui_manager: UIManager, episode_duration_ms: float = 0) -> int:
-    """Run `command` via FFmpegOutputHandler, streaming output to the UI."""
+def _run(command, ui_manager: UIManager, task: str, episode_duration_ms: float = 0, warning_code=None) -> None:
+    """Run `command` via FFmpegOutputHandler, streaming output to the UI.
+
+    Raises PipelineError if it fails. `task` says what we were doing, for that
+    message. `warning_code` is an exit code that means it worked, with warnings.
+    """
     str_command = [str(c) for c in command]
+    tool = str_command[0]
     handler = FFmpegOutputHandler(ui_manager, episode_duration_ms=episode_duration_ms)
-    return handler.run_command(str_command, shell=False)
+    try:
+        result = handler.run_command(str_command, shell=False)
+    except FileNotFoundError as e:
+        raise PipelineError(f"{task} failed: couldn't find {tool}, is it installed and on the PATH?") from e
+    if result == 0:
+        return
+    if result == warning_code:
+        print(f"{tool} finished with warnings, continuing")
+        return
+    raise PipelineError(f"{task} failed: {tool} exited with code {result}")
 
 def _ffmpeg_command(infile, args, outfile, global_args=()) -> list:
     """Wrap `args` (the output options) in the parts every ffmpeg call shares."""
@@ -24,14 +39,9 @@ def _ffmpeg_command(infile, args, outfile, global_args=()) -> list:
             *args,
             outfile.absolute()]
 
-def _run_mkvtool(command, ui_manager: UIManager) -> int:
-    """Run an MKVToolNix command. Those exit 1 for "finished, with warnings",
-    so report that as success and leave 2+ as failure."""
-    result = _run(command, ui_manager)
-    if result == 1:
-        print(f"{command[0]} finished with warnings, continuing")
-        return 0
-    return result
+def _run_mkvtool(command, ui_manager: UIManager, task: str) -> None:
+    """Run an MKVToolNix command, which exit 1 for "finished, with warnings"."""
+    _run(command, ui_manager, task, warning_code=1)
 
 def _escape_filter_path(path) -> str:
     """Escape a path for use as an option value inside an ffmpeg filtergraph.
@@ -46,7 +56,7 @@ def _safe_filename(name: str) -> str:
     """Replace characters that Windows doesn't allow in filenames."""
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
 
-def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
+def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
     filename = "aud" + str(episode.ep_num) + ".mkv"
     
     command = _ffmpeg_command(episode.aud_src, [
@@ -57,19 +67,17 @@ def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
         "-map", "a:" + str(episode.aud_track),
         "-map_metadata", "-1",
     ], out_path / filename)
-    if _run(command, ui_manager) != 0:
-        return None
+    _run(command, ui_manager, f"Encoding audio for episode {episode.ep_num}")
     # ffmpeg aac bug, stream size isn't correctly written to output file.
     # we need to run mkvpropedit to manually correct this.
     # This is safe to do blindly because the tool is included with mkvtoolsnix
     command = ["mkvpropedit",
                (out_path / filename).absolute(),
                "--add-track-statistics-tags"]
-    if _run_mkvtool(command, ui_manager) != 0:
-        return None
+    _run_mkvtool(command, ui_manager, f"Tagging audio for episode {episode.ep_num}")
     return out_path / filename
 
-def extract_elementary_dts_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
+def extract_elementary_dts_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
     filename = "aud" + str(episode.ep_num) + ".dts"
     
     command = _ffmpeg_command(episode.aud_src, [
@@ -77,8 +85,7 @@ def extract_elementary_dts_audio(episode, out_path, profile, ui_manager: UIManag
         "-c:a", "copy",
         "-bsf:a", "dca_core",
     ], out_path / filename)
-    if _run(command, ui_manager) != 0:
-        return None
+    _run(command, ui_manager, f"Extracting DTS audio for episode {episode.ep_num}")
     return out_path / filename
 
 # The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
@@ -101,8 +108,7 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         if keephdr:
             level[-1] = level[-1] + ":hdr-opt=1"
     else:
-        print("don't know how to set the level for specified encoder, exiting")
-        exit(1)
+        raise PipelineError(f"Don't know how to set the level for encoder '{profile.video_codec}'")
         
     # Choose the correct hwinit args
     gpustring = "vulkan=vk0"
@@ -229,18 +235,14 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         *extra_args,
     ], outfile, global_args=hwinit)
 
-    result = _run(command, ui_manager, episode_duration_ms=episode.duration_src)
-    if result != 0:
-        print(f"non-zero retcode for encode: {result}")
-        exit(result)
+    _run(command, ui_manager, f"Encoding video for episode {episode.ep_num}",
+         episode_duration_ms=episode.duration_src)
     return outfile
 
 def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager: UIManager):
-    if len(track_ids) is not len(track_names):
-        print("Error, track_ids is not the same len as track_names")
-        print(track_ids)
-        print(track_names)
-        exit(1)
+    if len(track_ids) != len(track_names):
+        raise PipelineError(f"Can't extract {content} from {infile.name}: "
+                            f"got track ids {track_ids} but names {track_names}")
     command = [
         "mkvextract",
         infile.absolute(),
@@ -250,20 +252,15 @@ def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager
         command.append(str(track_ids[i]) + ":" + str((output_path / track_names[i]).absolute()))
         
     # print(command)
-    # exit()
     
-    result = _run_mkvtool(command, ui_manager)
-    if result != 0:
-        print(f"non-zero retcode for extract: {result}")
-        exit(result)
+    _run_mkvtool(command, ui_manager, f"Extracting {content} from {infile.name}")
 
 def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, convert_to_srt=True, sub_format=None):
     if src.suffix.lower() == ".srt":
         return src
     fmt = (sub_format or "").lower()
     if fmt in ("pgs", "vobsub", "hdmv"):
-        print(f"Cannot convert bitmap subtitles ({fmt}) to SRT")
-        exit(1)
+        raise PipelineError(f"Can't convert bitmap subtitles ({fmt}) in {src.name} to SRT, pick a text track instead")
     # Timed Text / tx3g isn't a usable sidecar, always convert
     if convert_to_srt or fmt in ("timed text", "tx3g"):
         filename = filename + ".srt"
@@ -278,14 +275,10 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
         "-map", "0:s:" + str(track),
         "-c:s", codec,
     ], outfile)
-    result = _run(command, ui_manager)
-    if result != 0:
-        print(f"non-zero retcode for subtitle extract: {result}")
-        print(f"Cannot convert subtitles of type {fmt or 'unknown'} to SRT")
-        exit(result)
+    _run(command, ui_manager, f"Extracting {fmt or 'unknown'} subtitles to {outfile.name}")
     return outfile
 
-def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> None:
+def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> Path:
     # We want 2 digts for our episode number string unless we need more
     if episode.ep_num <= 99:
         ep_num_str = "{:02d}".format(int(episode.ep_num))
@@ -344,10 +337,6 @@ def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> N
     
     # Debug
     # print(command)
-    # exit()
     
-    result = _run_mkvtool(command, ui_manager)
-    if result != 0:
-        print(f"non-zero retcode for mux: {result}")
-        exit(result)
+    _run_mkvtool(command, ui_manager, f"Muxing {outfile.name}")
     return outfile
