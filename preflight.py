@@ -25,7 +25,7 @@ def run_preflight(project) -> None:
     if project.project_state is project.state.DONE:
         return
     problems = (_check_tools(project.profile) + _check_files(project.files) + _check_outputs(project)
-                + _check_hdr(project) + _check_languages(project.files))
+                + _check_workspace(project) + _check_hdr(project) + _check_languages(project.files))
     if problems:
         raise PipelineError("\n".join(["Can't start the project:", *(f"  - {p}" for p in problems)]))
     print("Preflight checks passed")
@@ -93,6 +93,20 @@ def _check_outputs(project) -> list:
             problems.append(f"{file.title}: the output would replace the source file {output}, "
                             "change its name or the output_dir")
     return problems
+
+
+def _check_workspace(project) -> list:
+    """Leftovers of another project have the same names as our own files."""
+    if project.project_state is not project.state.NEW:
+        return [] # we're resuming, so they're ours
+    # The other directories can be inside of it
+    allowed = [path for folder in (project.outputdir, project.fonts_dir) for path in (folder.absolute(), *folder.absolute().parents)]
+    found = sorted(path.name for path in project.workdir.absolute().iterdir() if path not in allowed)
+    if not found:
+        return []
+    names = ", ".join(found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+    return [f"the workspace {project.workdir.absolute()} has to be empty, but contains {names}. If that's from a project you "
+            "still want to finish, run that one first. Otherwise empty it, or use another work_dir"]
 
 
 def _check_files(files) -> list:

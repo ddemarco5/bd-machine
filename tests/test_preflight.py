@@ -43,11 +43,32 @@ def test_missing_ffmpeg(machine, make_project):
 
 def test_resuming_needs_the_extracted_file_not_its_source(machine, make_project):
     proj = make_project({"aud_src": "gone.mka"})
+    proj.project_state = proj.state.SUBS
     proj.files[0].aud_enc = Path("work/aud1.dts")
     with pytest.raises(PipelineError, match="aud1.dts doesn't exist"):
         preflight.run_preflight(proj)
     Path("work/aud1.dts").touch()
     preflight.run_preflight(proj)
+
+
+def test_the_workspace_has_to_be_empty(machine, make_project):
+    proj = make_project()
+    for i in range(1, 8):
+        Path(f"work/vid{i}.mkv").touch()
+    with pytest.raises(PipelineError, match=r"has to be empty, but contains vid1.mkv, .*vid5.mkv and 2 more\. "):
+        preflight.run_preflight(proj)
+    proj.project_state = proj.state.PROCESSING # these are its own
+    preflight.run_preflight(proj)
+
+
+def test_other_directories_can_be_in_the_workspace(machine, make_project):
+    proj = make_project()
+    proj.set_fonts_dir("work/fonts")
+    proj.set_output_dir("work/some/output")
+    preflight.run_preflight(proj)
+    Path("work/other").mkdir()
+    with pytest.raises(PipelineError, match="contains other\\. "):
+        preflight.run_preflight(proj)
 
 
 def test_sources_are_never_replaced(machine, make_project):

@@ -12,7 +12,7 @@ project:
   # --- Required ---
 
   # Where intermediate files go (encoded video, audio and extracted subtitles).
-  # They're numbered by position in `files`, so don't share it between unfinished projects.
+  # Has to be empty when starting a project, and is cleaned up when it's done.
   # This and the two directories below are created if missing.
   work_dir: workspace
 

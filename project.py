@@ -18,6 +18,10 @@ from media_file import MediaFile, NO_SUBS, is_image_sub
 from models import Model,ModelType
 
 
+# Everything we write to the workspace, numbered by MediaFile.number
+WORKSPACE_FILES = re.compile(r"(vid|aud|sub|hsub|hdrsub|subsrc|hardsubsrc|start)\d+\.\w+")
+
+
 class Project:
     class state(Enum):
         # Saved projects store these numbers, so don't change or reuse them
@@ -862,6 +866,18 @@ class Project:
             self.save()
                 
 
+    def _clean_workspace(self):
+        """Delete our intermediate files, and nothing else that might be in there."""
+        # The output directory could be the same one
+        outputs = [file.final.absolute() for file in self.files if file.final]
+        for path in self.workdir.iterdir():
+            if path.is_file() and WORKSPACE_FILES.fullmatch(path.name) and path.absolute() not in outputs:
+                try:
+                    path.unlink()
+                except OSError as e: # such as being open in a video player
+                    print(f"Couldn't delete {path}: {e.strerror}")
+        print(f"Cleaned the workspace {self.workdir}")
+
     # The project state machine
     # TODO: Put more resume logic into here and out of approach_threshhold
     def process_project(self, crf_hint=None):
@@ -876,7 +892,12 @@ class Project:
             if self.project_state is self.state.NEW:
                 self.ui.update_status("Scanning media files...")
                 # We need to scan the files to get our info
-                self.scan_files()
+                try:
+                    self.scan_files()
+                except BaseException:
+                    # This isn't saved, so the next run starts over and needs an empty workspace
+                    self._clean_workspace()
+                    raise
                 self.project_state = self.state.AUDIO
                 self.save()
                 continue
@@ -915,6 +936,7 @@ class Project:
                     self.save()
                 self.project_state = self.state.DONE
                 self.save()
+                self._clean_workspace()
                 continue
             else:
                 raise PipelineError(f"Don't know how to continue from project state {self.project_state}")

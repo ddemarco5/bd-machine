@@ -124,6 +124,8 @@ files:
     assert (info.audio_tracks[0].format, info.audio_tracks[0].language) == ("AAC", "de")
     assert info.video_tracks[0].transfer_characteristics == ("PQ" if profile == "UBP_X700" else "BT.709")
 
+    assert list(Path("work").iterdir()) == []
+
     # Loading it again has nothing left to do
     assert build_project_from_yaml("show.yaml", ui_manager=PlainUI()).project_state is proj.state.DONE
 
@@ -234,6 +236,8 @@ files: [{{name: Movie, vid_src: "{(clips / 'black_hdr.mkv').as_posix()}", hardsu
     assert (video.transfer_characteristics, video.bit_depth) == ("BT.709" if options else "PQ", 10)
     assert centre_brightness(proj.files[0].vid_enc) < 50 # it's shown at the bottom
     assert proj.files[0].hardsub_enc.name == "hsub1.mks"
+    proj._clean_workspace() # covers names that a whole project test doesn't
+    assert list(Path("work").iterdir()) == []
 
 
 def beep_time(video):

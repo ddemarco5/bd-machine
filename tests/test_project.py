@@ -452,3 +452,75 @@ def test_two_movies(make_project, media, tools):
     assert written == ["aud1.mkv", "aud2.mkv", "sub1.srt", "sub2.srt", "vid1.mkv", "vid2.mkv"]
     assert [file.final for file in proj.files] == [Path("out/Alien.mkv"), Path("out/Aliens.mkv")]
     assert [c.args for c in proj.ui.update_task.call_args_list if c.args[0] == "File"] == [("File", 1, 2), ("File", 2, 2)]
+
+
+# --- cleaning up -----------------------------------------------------------
+
+OURS = ["vid1.mkv", "vid12.mkv", "aud1.dts", "sub1.srt", "hsub1.mks", "hdrsub1.ass", "subsrc1.mks", "hardsubsrc1.mks", "start1.mka"]
+THEIRS = ["movie.mkv", "vid1.mkv.bak", "my sub1.srt", "video.mkv"]
+
+
+def fill_workspace():
+    for name in OURS + THEIRS:
+        Path("work", name).touch()
+    Path("work/vid2.mkv").mkdir()
+
+
+def test_the_workspace_is_cleaned_when_done(make_project, monkeypatch):
+    proj = make_project()
+    proj.project_state = proj.state.PROCESSING
+    monkeypatch.setattr(Project, "approach_threshhold", lambda self: True)
+    fill_workspace()
+    proj.process_project()
+    assert sorted(path.name for path in Path("work").iterdir()) == sorted(THEIRS + ["vid2.mkv"])
+    # Loading it again shouldn't touch what another project is working on
+    other = Path("work/vid1.mkv")
+    other.touch()
+    proj.process_project()
+    assert other.exists()
+
+
+def test_the_workspace_is_kept_until_done(make_project, monkeypatch):
+    proj = make_project()
+    proj.project_state = proj.state.PROCESSING
+    def interrupted(self):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(Project, "approach_threshhold", interrupted)
+    fill_workspace()
+    with pytest.raises(KeyboardInterrupt):
+        proj.process_project()
+    assert all(Path("work", name).exists() for name in OURS)
+
+
+def test_a_failed_scan_leaves_the_workspace_empty(make_project, media):
+    media["video.mkv"] = media_info(audio_tracks=[audio(language=None)])
+    proj = make_project()
+    Path("work/subsrc1.mks").touch()
+    with pytest.raises(PipelineError, match="aud_lang"):
+        proj.process_project()
+    assert list(Path("work").iterdir()) == []
+
+
+def test_outputs_are_never_cleaned_up(make_project, monkeypatch):
+    proj = make_project({"name": "vid7", "ep_num": None})
+    proj.set_output_dir("work")
+    proj.files[0].final = Path("work/vid7.mkv")
+    proj.project_state = proj.state.PROCESSING
+    monkeypatch.setattr(Project, "approach_threshhold", lambda self: True)
+    Path("work/vid7.mkv").touch()
+    Path("work/vid1.mkv").touch()
+    proj.process_project()
+    assert [path.name for path in Path("work").iterdir()] == ["vid7.mkv"]
+
+
+def test_a_file_in_use_does_not_fail_the_project(make_project, monkeypatch, capsys):
+    proj = make_project()
+    proj.project_state = proj.state.PROCESSING
+    monkeypatch.setattr(Project, "approach_threshhold", lambda self: True)
+    Path("work/vid1.mkv").touch()
+    def locked(self, **_):
+        raise PermissionError(13, "in use")
+    monkeypatch.setattr(Path, "unlink", locked)
+    proj.process_project()
+    assert proj.project_state is proj.state.DONE
+    assert "vid1.mkv: in use" in capsys.readouterr().out
