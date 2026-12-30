@@ -295,6 +295,22 @@ class Project:
             raise PipelineError("\n".join(["Some tracks don't exist (they're counted from 0):",
                                            *(f"  - {p}" for p in problems)]))
 
+    def _set_languages(self):
+        """Copy the languages of the source tracks, before encoding or extracting them
+        loses their tags."""
+        unknown = []
+        for file in self.files:
+            file.aud_lang = file.aud_lang or file.audio_info.audio_tracks[file.aud_track].language
+            if not file.aud_lang:
+                unknown.append(f"{file.title}: audio track {file.aud_track} of {file.aud_src}")
+            if file.sub_info.text_tracks and not self.hardsub_all:
+                file.sub_lang = file.sub_lang or file.sub_info.text_tracks[file.sub_track].language or "und"
+        if unknown:
+            raise PipelineError("\n".join([
+                "The language of some audio tracks is unknown. Set 'aud_lang' on these files in the YAML (such as "
+                "'aud_lang: \"eng\"'), or add a language tag to the audio track itself:",
+                *(f"  - {u}" for u in unknown)]))
+
     def scan_files(self):
         #self.total_duration = 0
         # Loop through the files and gather MediaInfo
@@ -323,6 +339,7 @@ class Project:
                 
             # Mark up extra flags, like interlacing and framerate
             video_info = file.media_info.video_tracks[0]
+            file.resolution = (video_info.width, video_info.height)
             if video_info.hdr_format is not None:
                 print("Detected an HDR file")
                 file.source_hdr = True
@@ -336,6 +353,7 @@ class Project:
                 
         print("Scanned all files")
         self._check_track_numbers()
+        self._set_languages()
 
         # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on
         profile_5 = [str(file.vid_src) for file in self.files if self.keeps_hdr(file)
@@ -408,6 +426,12 @@ class Project:
                 return extract_sub_track(src, track, self.workdir, name + str(file.number),
                                          self.ui, convert_to_srt=convert_to_srt, sub_format=fmt)
 
+            def _for_burning_in(src):
+                if file.source_hdr and self.keeps_hdr(file):
+                    print("Dimming the subtitles we're burning in for HDR")
+                    return dim_subtitles(src, self.workdir / f"hdrsub{file.number}.ass", self.ui)
+                return src
+
             # Extract a sidecar for the ffmpeg hardsub filter (keep ASS/etc, convert Timed Text)
             if self.hardsub_all:
                 if has_subs:
@@ -415,12 +439,13 @@ class Project:
                         file.sub_enc = _extract_sub(file.sub_src, file.sub_info, file.sub_track, "sub", False)
                     else:
                         file.sub_enc = file.sub_src
+                    file.sub_enc = _for_burning_in(file.sub_enc)
                     file.sub_track = 0
             elif file.hardsub_src:
                 if file.hardsub_src.suffix.lower() != ".srt":
                     file.hardsub_src = _extract_sub(file.hardsub_src, file.hardsub_info, file.hardsub_track, "hsub", False)
                     file.hardsub_track = 0
-                file.hardsub_enc = file.hardsub_src
+                file.hardsub_enc = _for_burning_in(file.hardsub_src)
                 print(f"Final hardsub source configured")
 
             # Mux-bound track: extract/convert only when needed; keep

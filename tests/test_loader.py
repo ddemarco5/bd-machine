@@ -35,8 +35,8 @@ def test_optional_settings():
 
 def test_file_options():
     [file] = load(files=[
-        FILE | {"source": 2, "aud_track": 1, "sub_track": 2, "hardsub_track": 0}]).files
-    assert (file.name, file.source, file.aud_track, file.sub_track, file.hardsub_track) == ("Pilot", 1, 1, 2, 0)
+        FILE | {"source": 2, "aud_track": 1, "sub_track": 2, "hardsub_track": 0, "aud_lang": "pt-BR", "sub_lang": "ja"}]).files
+    assert (file.name, file.source, file.aud_track, file.sub_track, file.hardsub_track, file.aud_lang, file.sub_lang) == ("Pilot", 1, 1, 2, 0, "pt-BR", "ja")
 
 
 def test_sources_are_counted_from_1_and_optional():
@@ -79,6 +79,8 @@ def test_options_can_be_left_empty():
     ({"files": [FILE | {"sub_track": True}]}, "sub_track has to be a whole number"),
     ({"files": [FILE | {"vid_src": 24}]}, "vid_src has to be text"),
     ({"project": {"hdr": "false"}}, "hdr has to be true or false"),
+    ({"files": [FILE | {"aud_lang": False}]}, "aud_lang has to be text"), # an unquoted no, for Norwegian
+    ({"files": [FILE | {"sub_lang": False}]}, "sub_lang has to be text"),
     ({"files": [FILE | {"hdr": "false"}]}, "hdr has to be true or false"),
     ({"project": {"cropstring": 414864020}}, "cropstring has to be text"), # an unquoted 1920:40:0:20
     ({"project": {"target_size": 25_000_000_000}}, "Unknown target_size 25000000000, expected one of: BD_SIZE, BD_DL_SIZE"),
@@ -114,7 +116,7 @@ def test_example_is_valid():
     assert len(build_project_from_yaml(example).files) == 2
 
 
-@pytest.mark.parametrize("change", [{"video_max_bitrate": None}, {"audio_codec": ...}, {"hdr": ...}])
+@pytest.mark.parametrize("change", [{"video_max_bitrate": None}, {"audio_codec": ...}, {"hdr": ...}, {"pixel_format": "yuv420p"}])
 def test_incomplete_profiles_are_rejected(change):
     fields = vars(constants.UBP_X700) | change
     with pytest.raises((TypeError, ValueError)):

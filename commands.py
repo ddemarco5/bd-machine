@@ -4,6 +4,7 @@ from pathlib import Path
 
 import constants
 from errors import PipelineError
+from hdr_subtitles import recolor_ass
 from runner import FFMPEG_PROGRESS_ARGS, run_tool
 from ui import UIManager
 
@@ -203,6 +204,12 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
     if scalestring:
         print(f"Scalestring detected: {scalestring}")
         filters.append(f"scale={scalestring}")
+    elif any(size > limit for size, limit in zip(file.resolution, profile.resolution)):
+        print(f"Source is {file.resolution}, scaling down to fit in {profile.resolution}")
+        max_width, max_height = profile.resolution
+        # iw and ih are the size after cropping, which could already be small enough
+        filters.append(f"scale=w='min(iw,{max_width})':h='min(ih,{max_height})'"
+                       ":force_original_aspect_ratio=decrease:force_divisible_by=2")
 
     if ((hardsub_all and file.sub_enc) or 
         file.hardsub_enc):
@@ -312,6 +319,16 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
     _run_ffmpeg(command, ui_manager, f"Extracting {fmt or 'unknown'} subtitles to {outfile.name}")
     return outfile
 
+def dim_subtitles(src, outfile, ui_manager: UIManager) -> Path:
+    """Make a copy of a subtitle file for burning into HDR video."""
+    if src.suffix.lower() not in (".ass", ".ssa"):
+        _run_ffmpeg(_ffmpeg_command(src, ["-c:s", "ass"], outfile), ui_manager, f"Converting {src.name} to ASS")
+        src = outfile
+    # Keep anything that isn't valid as it is
+    script = src.read_text(encoding="utf-8-sig", errors="surrogateescape")
+    outfile.write_text(recolor_ass(script), encoding="utf-8", errors="surrogateescape")
+    return outfile
+
 def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path:
     outfile = out_path / file.output_filename
     
@@ -343,7 +360,7 @@ def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path
         "--track-name", f"{aud_track}:",
         "--default-track-flag", aud_track,
         "--no-video", "--no-subtitles", "--no-chapters", "--no-attachments",
-        "--language", f"{aud_track}:eng", # audio track
+        "--language", f"{aud_track}:{file.aud_lang}", # audio track
         "(", file.aud_enc.absolute(), ")",
     ]
     
@@ -355,7 +372,7 @@ def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path
         sub_track = str(file.get_sub_tracknum_absolute())
         command = command + ["--no-video", "--no-audio", "--no-chapters", "--no-track-tags", "--no-global-tags","--no-attachments"]
         command = command + ["--subtitle-tracks", sub_track]
-        command = command + ["--language", f"{sub_track}:eng"]
+        command = command + ["--language", f"{sub_track}:{file.sub_lang}"]
         command = command + ["--track-name", f"{sub_track}:"]
         command = command + ["--default-track-flag", sub_track]
         command = command + ["(", file.sub_enc.absolute(), ")"]

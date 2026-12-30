@@ -22,7 +22,9 @@ Schema (see example.yaml):
         source: <int>          # optional, counted from 1, default 1
         hdr: <bool>            # optional, defaults to the project's
         aud_track: <int>       # optional, default 0
+        aud_lang: <str>        # optional, defaults to the audio track's own language tag
         sub_track: <int>       # optional, default 0
+        sub_lang: <str>        # optional, defaults to the subtitle track's own language tag
         aud_src: <path>        # optional
         sub_src: <path>        # optional
         hardsub_src: <path>    # optional, only used when `hardsub` is off
@@ -119,7 +121,9 @@ FILE_SETTINGS = {
     "sub_src": _optional(_text),
     "hardsub_src": _optional(_text),
     "aud_track": _number,
+    "aud_lang": _optional(_text),
     "sub_track": _number,
+    "sub_lang": _optional(_text),
     "hardsub_track": _optional(_number),
 }
 

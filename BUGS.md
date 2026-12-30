@@ -6,6 +6,8 @@ upcoming design changes, so check that each one still applies before fixing it.
 Code is referred to by function, since line numbers will move. The suggested fixes are
 ideas that haven't been agreed on.
 
+Fixed bugs are removed, and the others keep their number.
+
 ## Wrong output without an error
 
 ### 1. Config edits are only partly applied to a saved project
@@ -46,46 +48,6 @@ directory.
 
 **Suggested fix:** put each project's files in `work_dir/<project name>/`, including the test
 encodes.
-
-### 3. Burned in subtitles are far too bright in HDR projects
-
-White text is drawn at the top of the PQ range, which is about 10,000 nits (measured a 10-bit
-luma of 939, where 940 is the maximum). Affects HDR sources that are kept in HDR, which is the
-default for `UBP_X700`, with either `hardsub: true` or the `hardsub_*` file options.
-`example.yaml` uses this combination.
-
-**Where:** the `subtitles` filter in `encode_video`, `commands.py`
-
-**Suggested fix:** dim the subtitles to normal white, about 200 nits, when keeping HDR.
-
-### 4. `hdr: true` is accepted for 8-bit profiles
-
-`BDP_S3700` converts HDR to SDR by default, but setting `hdr: true` on the project or a file
-overrides that. An HDR source is then encoded to 8-bit H.264 without being converted to SDR,
-which a 1080p SDR player can't show correctly.
-
-**Where:** nothing checks `Project.keeps_hdr` against the profile's `pixel_format`
-
-**Suggested fix:** refuse the combination at startup.
-
-### 5. A profile's `resolution` is never used
-
-4K sources stay 4K with `BDP_S3700`, which is a 1080p player.
-
-**Where:** `PlayerProfile.resolution` in `constants.py` isn't read anywhere
-
-**Workaround:** set `scalestring: "1920:-2"`.
-
-**Suggested fix:** scale down when the source is larger than the profile allows, unless
-`scalestring` is set.
-
-### 6. Audio and subtitle tracks are always tagged as English
-
-The language is hardcoded to `eng`, whatever the source track's language is.
-
-**Where:** `mux_mkv` in `commands.py`
-
-**Suggested fix:** copy the language from the source track, with an option to override it.
 
 ## Crashes and dead ends
 

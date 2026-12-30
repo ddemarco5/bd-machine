@@ -19,7 +19,7 @@ class MediaFile:
     """One video of the project, such as a movie or an episode, and everything that
     goes with it."""
 
-    def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
+    def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0, aud_lang=None, sub_lang=None):
         
         # General bookkeeping info
         self.name = name
@@ -33,6 +33,8 @@ class MediaFile:
         self.hdr = hdr
         # Is the source HDR? Set by Project.scan_files
         self.source_hdr = False
+        # Width and height of the source, set by Project.scan_files
+        self.resolution = None
         
         # Is this source interlaced? If so, we need to record that as well as its fps
         self.interlaced = False
@@ -54,6 +56,10 @@ class MediaFile:
         # audio track usage identifier
         self.aud_track = aud_track
         self.audio_info = None
+        # Languages to tag the tracks with. Project.scan_files copies them from the
+        # source, unless they were given
+        self.aud_lang = aud_lang
+        self.sub_lang = sub_lang
         # subs track usage identifier
         self.sub_track = sub_track
         self.sub_info = None

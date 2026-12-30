@@ -33,7 +33,7 @@ class PlayerProfile:
     video_codec: str
     video_level: str
     pixel_format: str
-    resolution: tuple[int, int]
+    resolution: tuple[int, int] # anything larger is scaled down to fit
     hdr: bool # keep HDR sources in HDR, unless the project or file says otherwise
     video_max_bitrate: str | None = None # required for hevc_nvenc, which uses it for 2-pass
 
@@ -47,9 +47,15 @@ class PlayerProfile:
     # font renderers to convert them
     subs_codec: str
 
+    @property
+    def is_10_bit(self) -> bool:
+        return "10" in self.pixel_format
+
     def __post_init__(self):
         if self.video_codec == "hevc_nvenc" and not self.video_max_bitrate:
             raise ValueError("hevc_nvenc profiles need a video_max_bitrate")
+        if self.hdr and not self.is_10_bit:
+            raise ValueError("HDR profiles need a 10-bit pixel_format")
 
 
 # https://www.sony.com/electronics/support/res/manuals/4579/f2b13b14d596d6574a73a689b5d4b0dc/45796631M.pdf

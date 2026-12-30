@@ -76,6 +76,26 @@ def test_track_ids_are_positions_in_the_file(make_project, media, streamorder, e
     assert scanned(make_project({"sub_track": 1})).get_sub_tracknum_absolute() == expected
 
 
+@pytest.mark.parametrize("aud_lang, tag, expected", [(None, "ja", "ja"), ("en", "ja", "en"), ("en", None, "en")])
+def test_audio_language(make_project, media, aud_lang, tag, expected):
+    media["video.mkv"] = media_info(audio_tracks=[audio(language="de"), audio(language=tag)])
+    assert scanned(make_project({"aud_track": 1, "aud_lang": aud_lang})).aud_lang == expected
+
+
+def test_unknown_audio_languages_are_listed(make_project, media):
+    media["a.mkv"] = media["b.mkv"] = media_info(audio_tracks=[audio(language=None)])
+    proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"})
+    with pytest.raises(PipelineError, match="aud_lang") as error:
+        proj.scan_files()
+    assert "a.mkv" in str(error.value) and "b.mkv" in str(error.value) and "c.mkv" not in str(error.value)
+
+
+@pytest.mark.parametrize("sub_lang, tag, expected", [(None, "fr", "fr"), ("en", "fr", "en"), ("en", None, "en"), (None, None, "und")])
+def test_subtitle_language(make_project, media, sub_lang, tag, expected):
+    media["video.mkv"] = media_info(text_tracks=[text(language="de"), text("ASS", "S_TEXT/ASS", tag)])
+    assert extracted(make_project({"sub_track": 1, "sub_lang": sub_lang})).sub_lang == expected # kept after converting it
+
+
 def test_video_flags(make_project, media):
     media["video.mkv"] = media_info(hdr_format="Dolby Vision", scan_type="Interlaced", framerate_num="24000", framerate_den="1001")
     file = scanned(make_project())
@@ -190,6 +210,19 @@ def test_per_file_hardsub_keeps_the_soft_track(make_project, media):
     assert file.sub_enc == Path("video.mkv")
 
 
+@pytest.mark.parametrize("settings, options, expected", [
+    ({}, {"hardsub_track": 0}, ["hardsub_enc"]),
+    ({"hardsub_all": True}, {}, ["sub_enc"]),
+    ({"hdr": False}, {"hardsub_track": 0}, []),
+])
+def test_burned_in_subtitles_are_dimmed_in_hdr(make_project, media, tools, settings, options, expected):
+    media["video.mkv"] = media_info(text_tracks=[text("ASS", "S_TEXT/ASS")], hdr_format="SMPTE ST 2086")
+    run = tools.run
+    tools.run = lambda command: Path(command[-1]).write_text("[Events]") and run(command)
+    file = extracted(make_project(options, **settings))
+    assert [name for name in ("sub_enc", "hardsub_enc") if getattr(file, name) == Path("work/hdrsub1.ass")] == expected
+
+
 def test_fonts_come_from_the_file_being_burned_in(make_project, media, tools):
     media["video.mkv"] = media_info(text_tracks=[text()], attachments="wrong.ttf")
     media["forced.mkv"] = media_info(text_tracks=[text("ASS", "S_TEXT/ASS")], attachments="a.ttf / b.ttf")
@@ -204,12 +237,12 @@ def test_fonts_come_from_the_file_being_burned_in(make_project, media, tools):
 def test_profiling_runs_the_same_encode_as_the_real_thing(make_project, media, tools):
     media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")], hdr_format="Dolby Vision")
     proj = make_project({"hardsub_track": 1}, cropstring="1:2:3:4", scalestring="1920:-2", videotune="uhq")
-    file = extracted(proj)
     run = tools.run
     def run_and_write(command):
         Path(command[-1]).touch() # profiling deletes each file afterwards
         return run(command)
     tools.run = run_and_write
+    file = extracted(proj)
 
     tools.commands.clear()
     proj.profile_crf_curve(20, 30)
@@ -257,6 +290,7 @@ def test_ui_is_told_how_much_of_the_pass_is_left(make_project, monkeypatch):
     monkeypatch.setattr(Project, "finalize_file", lambda self, file: None)
     for file, duration in zip(proj.files, (10, 20, 40)):
         file.duration_src = duration
+        file.resolution = (1920, 1080)
     proj.files[2].vid_enc = Path("work/vid3.mkv") # from a run that was stopped
     proj.encode_files(proj.files.copy(), 20)
     assert [call.args for call in proj.ui.update_overall_progress.call_args_list] == [(0, 3, 20), (1, 3, 0), (2, 3, 0)]
@@ -328,7 +362,7 @@ def test_two_movies(make_project, media, tools):
     """Neither has a number of its own to keep them apart."""
     media["b.mkv"] = media_info(audio_tracks=[audio("FLAC")], text_tracks=[text("ASS", "S_TEXT/ASS")])
     media["a.mkv"] = media["b.mkv"]
-    media["aud1.mkv"] = media["aud2.mkv"] = media_info(audio_tracks=[audio("AAC")])
+    media["aud1.mkv"] = media["aud2.mkv"] = media_info(audio_tracks=[audio("AAC", language=None)])
     media["sub1.srt"] = media["sub2.srt"] = media_info(text_tracks=[text()])
     for info in media.values():
         for track in info.audio_tracks + info.text_tracks:

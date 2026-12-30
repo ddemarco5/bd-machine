@@ -13,17 +13,18 @@ from media_file import MediaFile
 from project import Project
 
 
-def audio(format="AC-3", other=None, profile=None):
-    return SimpleNamespace(format=format, other_format=[other or format], format_profile=profile, stream_size=1000)
+def audio(format="AC-3", other=None, profile=None, language="en"):
+    return SimpleNamespace(format=format, other_format=[other or format], format_profile=profile, stream_size=1000,
+                           language=language)
 
 
-def text(format="UTF-8", codec_id="S_TEXT/UTF8"):
-    return SimpleNamespace(format=format, codec_id=codec_id)
+def text(format="UTF-8", codec_id="S_TEXT/UTF8", language=None):
+    return SimpleNamespace(format=format, codec_id=codec_id, language=language)
 
 
 def media_info(audio_tracks=None, text_tracks=(), attachments=None, bit_rate=5_000_000, file_size=1000, **video):
     video = {"duration": 60_000, "hdr_format": None, "hdr_format_profile": None, "scan_type": None,
-             "framerate_num": None, "framerate_den": None, "bit_rate": bit_rate} | video
+             "framerate_num": None, "framerate_den": None, "bit_rate": bit_rate, "width": 1920, "height": 1080} | video
     return SimpleNamespace(
         tracks=[SimpleNamespace(attachments=attachments, file_size=file_size)],
         video_tracks=[SimpleNamespace(**video)],

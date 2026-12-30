@@ -20,7 +20,7 @@ def option(command, name):
 
 
 def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, file=(), **settings):
-    file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, source_hdr=False,
+    file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, source_hdr=False, resolution=(1920, 1080),
                                 interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(file))
     settings = dict(cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) | settings
     out = commands.encode_video(file, Path("work"), profile, crf, hardsub_all, Path("fonts"), MagicMock(), **settings)
@@ -166,6 +166,22 @@ def test_filters_are_joined_in_order(tools):
     assert names == ["yadif", "crop", "scale", "subtitles"]
 
 
+@pytest.mark.parametrize("resolution, profile, scaled", [
+    ((3840, 2160), constants.BDP_S3700, True),
+    ((1440, 1440), constants.BDP_S3700, True), # only too tall
+    ((1920, 1080), constants.BDP_S3700, False),
+    ((3840, 2160), constants.UBP_X700, False),
+])
+def test_only_sources_too_large_for_the_player_are_scaled(tools, resolution, profile, scaled):
+    command = encode(tools, profile, file={"resolution": resolution})
+    assert any("scale=w='min(iw,1920)':h='min(ih,1080)'" in arg for arg in command) == scaled
+
+
+def test_scalestring_replaces_the_automatic_scaling(tools):
+    command = encode(tools, constants.BDP_S3700, file={"resolution": (3840, 2160)}, scalestring="1280:-2")
+    assert option(command, "-vf") == "scale=1280:-2"
+
+
 def test_no_filters_by_default(tools):
     assert "-vf" not in encode(tools)
 
@@ -240,16 +256,16 @@ def test_bitmap_subtitles_are_refused(tools):
 
 def mux(tools, hardsub_global=False, **file):
     file = SimpleNamespace(**dict(output_filename="01 - Pilot.mkv", vid_enc=Path("vid1.mkv"), aud_enc=Path("video.mkv"),
-                                sub_enc=Path("video.mkv"), hardsub_enc=None,
+                                sub_enc=Path("video.mkv"), hardsub_enc=None, aud_lang="ja", sub_lang="pt-BR",
                                 get_vid_tracknum_absolute=lambda: 0, get_aud_tracknum_absolute=lambda: 1,
                                 get_sub_tracknum_absolute=lambda: 5) | file)
     return commands.mux_mkv(file, Path("out"), MagicMock(), hardsub_global), tools.commands[-1]
 
 
-def test_mux_sets_the_subtitle_language_on_the_chosen_track(tools):
+def test_mux_sets_the_languages_on_the_chosen_tracks(tools):
     _, command = mux(tools)
     assert option(command, "--subtitle-tracks") == "5"
-    assert "5:eng" in command
+    assert [command[i + 1] for i, arg in enumerate(command) if arg == "--language"] == ["0:und", "1:ja", "5:pt-BR"]
     assert option(command, "--track-order") == "0:0,1:1,2:5"
 
 

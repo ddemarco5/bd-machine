@@ -25,8 +25,7 @@ project:
 
   # The player to encode for, which picks the codecs and quality limits (see constants.py)
   #   UBP_X700:  4K HDR blu-ray player, 10-bit HEVC (needs an NVIDIA GPU)
-  #   BDP_S3700: 1080p SDR blu-ray player, 8-bit H.264. Doesn't downscale by itself, so
-  #              set scalestring for 4K sources
+  #   BDP_S3700: 1080p SDR blu-ray player, 8-bit H.264
   profile: UBP_X700
 
   # --- Optional ---
@@ -57,7 +56,8 @@ project:
   # cropstring: "3840:1600:0:280"
 
   # Resize the video (after cropping), as width:height. -2 works out that side from the
-  # aspect ratio. Used as is by ffmpeg's scale filter, keep the quotes.
+  # aspect ratio. Used as is by ffmpeg's scale filter, keep the quotes. By default, video
+  # that's larger than the profile's resolution is scaled down to fit.
   # scalestring: "1920:-2"
 
   # Tune the encoder for a type of content, passed to ffmpeg as -tune. Values depend on
@@ -99,6 +99,11 @@ files:
     # type, so 0 is the first audio track (default)
     aud_track: 0
 
+    # Language to tag the audio with, as a code such as "eng", "ja" or "pt-BR". Defaults to
+    # the audio track's own tag, and is required if it doesn't have one. Keep the quotes,
+    # YAML would read no (Norwegian) as false
+    # aud_lang: "eng"
+
     # File to take the subtitles from, either a video or a subtitle file. Defaults to vid_src
     # sub_src: "/subtitle/path.srt"
 
@@ -106,6 +111,11 @@ files:
     # ASS, ...), as image subtitles (PGS, VobSub) aren't supported. When `hardsub` is
     # false this is converted to SRT, which loses any ASS styling
     sub_track: 2
+
+    # Language to tag the subtitles with, like aud_lang. Defaults to the subtitle track's own
+    # tag, or undetermined if it doesn't have one, which is always the case for .srt files.
+    # Not used when `hardsub` is true
+    # sub_lang: "eng"
 
     # Burn in a second subtitle track, such as forced subtitles for foreign dialogue, and
     # still include sub_track as normal. Only used when `hardsub` is false. Setting either

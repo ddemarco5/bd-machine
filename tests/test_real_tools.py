@@ -1,9 +1,12 @@
 """Whole projects run through the real ffmpeg and MKVToolNix, on generated clips."""
 
 import os
+import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pymediainfo import MediaInfo
@@ -58,12 +61,14 @@ def clips(tmp_path_factory):
     tone = ["-f", "lavfi", "-i", f"sine=duration={SECONDS}"]
     ffmpeg("-f", "lavfi", "-i", f"color=black:size=640x360:rate=24:duration={SECONDS},noise=alls=30:allf=t", *tone,
            "-i", folder / "full.srt", "-i", folder / "forced.ass", "-map", 0, "-map", 1, "-map", 2, "-map", 3,
+           "-metadata:s:a:0", "language=jpn", "-metadata:s:s:0", "language=fre",
            "-c:v", "libx264", "-c:a", "libmp3lame", "-c:s:0", "srt", "-c:s:1", "ass", folder / "sdr.mkv")
-    ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=24:duration={SECONDS},format=yuv420p10le", *tone,
-           "-c:v", "libx265", "-x265-params",
-           "log-level=none:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=1000,400:"
-           "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
-           "-c:a", "flac", folder / "hdr.mkv")
+    for name, picture in (("hdr.mkv", "testsrc2"), ("black_hdr.mkv", "color=black")):
+        ffmpeg("-f", "lavfi", "-i", f"{picture}{':' if '=' in picture else '='}size=640x360:rate=24:duration={SECONDS},format=yuv420p10le",
+               *tone, "-c:v", "libx265", "-x265-params",
+               "log-level=none:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=1000,400:"
+               "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+               "-metadata:s:a:0", "language=ger", "-c:a", "flac", folder / name)
     ffmpeg(*tone, "-c:a", "ac3", folder / "separate.mka")
     return folder
 
@@ -85,8 +90,8 @@ def test_whole_project(clips, profile, crf_hint):
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: {profile}}}
 files:
-  - {{ep_num: 1, vid_src: "{(clips / 'sdr.mkv').as_posix()}", name: "Who: What?", hardsub_track: 1}}
-  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}", source: 2, name: Second, hdr: false}}
+  - {{ep_num: 1, vid_src: "{(clips / 'sdr.mkv').as_posix()}", name: "Who: What?", hardsub_track: 1, sub_lang: pt-BR}}
+  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}", source: 2, name: Second, hdr: false, aud_lang: en}}
   - {{vid_src: "{(clips / 'hdr.mkv').as_posix()}", name: Some Movie}}
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
@@ -101,19 +106,19 @@ files:
     # MP3 kept, forced subtitles burned in, full subtitles kept as a track
     info = MediaInfo.parse(first)
     assert info.audio_tracks[0].format == "MPEG Audio"
-    assert [t.language for t in info.text_tracks] == ["en"]
+    assert [t.language for t in info.audio_tracks + info.text_tracks] == ["ja", "pt-BR"]
     assert centre_brightness(first) > 200 > centre_brightness(clips / "sdr.mkv")
 
     # HDR made SDR, audio from the separate file, no subtitles
     info = MediaInfo.parse(second)
     assert info.video_tracks[0].transfer_characteristics == "BT.709"
     assert info.video_tracks[0].hdr_format is None
-    assert info.audio_tracks[0].format == "AC-3"
+    assert (info.audio_tracks[0].format, info.audio_tracks[0].language) == ("AC-3", "en")
     assert info.text_tracks == []
 
     # The player can't take FLAC, and its profile decides on the HDR
     info = MediaInfo.parse(third)
-    assert info.audio_tracks[0].format == "AAC"
+    assert (info.audio_tracks[0].format, info.audio_tracks[0].language) == ("AAC", "de")
     assert info.video_tracks[0].transfer_characteristics == ("PQ" if profile == "UBP_X700" else "BT.709")
 
     # Loading it again has nothing left to do
@@ -127,7 +132,7 @@ def test_muxing_finds_tracks_in_any_order(clips, name, order):
            *(arg for kind in order for arg in (f"-c:{kind}", inputs[kind][1])), name)
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}}
-files: [{{name: Movie, vid_src: {name}}}]
+files: [{{name: Movie, vid_src: {name}, aud_lang: en}}]
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
     proj.scan_files()
@@ -152,6 +157,46 @@ files: [{{name: Movie, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
     proj.encode_vid(proj.files[0], 30.0)
     video = MediaInfo.parse(proj.files[0].vid_enc).video_tracks[0]
     assert (video.hdr_format, video.transfer_characteristics) == ("SMPTE ST 2086", "PQ")
+
+
+@pytest.mark.parametrize("subs", ["forced.ass", "full.srt"])
+def test_burned_in_white_is_200_nits_in_hdr(clips, subs):
+    if not works("-c:v", "hevc_nvenc"):
+        pytest.skip("can't encode with hevc_nvenc here")
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700}}
+files: [{{name: Movie, vid_src: "{(clips / 'black_hdr.mkv').as_posix()}", hardsub_src: "{(clips / subs).as_posix()}"}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_files()
+    proj.extract_subs_and_fonts()
+    proj.encode_vid(proj.files[0], 10.0)
+    stats = ffmpeg("-ss", 2, "-i", proj.files[0].vid_enc, "-frames:v", 1, "-vf", "signalstats,metadata=print:file=-", "-f", "null", "-")
+    brightest = int(re.search(rb"YMAX=(\d+)", stats)[1])
+    # In 10-bit PQ 64 is black, 940 is 10,000 nits and 573 is 203 nits
+    assert brightest == pytest.approx(573, abs=25)
+
+
+def test_large_sources_are_scaled_to_fit(clips):
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}}
+files: [{{name: Movie, vid_src: "{(clips / 'sdr.mkv').as_posix()}"}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.profile = replace(proj.profile, resolution=(320, 300))
+    proj.scan_files()
+    for crop, expected in ((None, (320, 180)), ("640:180", (320, 90)), ("160:100", (160, 100))):
+        proj.cropstring = crop
+        proj.encode_vid(proj.files[0], 30.0, force=True)
+        video = MediaInfo.parse(proj.files[0].vid_enc).video_tracks[0]
+        assert (video.width, video.height) == expected
+
+
+def test_preflight_knows_mkvmerges_languages():
+    def problems(*langs):
+        return len(preflight._check_languages([SimpleNamespace(title=lang, aud_lang=lang, sub_lang=None) for lang in langs]))
+    assert problems("eng", "en", "ja", "pt-BR", "fre", "fra", "deu", "und", "no", "EN") == 0
+    assert problems("english", "xx") == 2
 
 
 def test_preflight_rejects_an_unknown_encoder():

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import constants
 import preflight
 from errors import PipelineError
 
@@ -58,6 +59,28 @@ def test_sources_are_never_replaced(machine, make_project):
     proj.files[1].name = "Alien 1979"
     Path("out/Alien 1979.mkv").touch() # from an earlier pass
     preflight.run_preflight(proj)
+
+
+def test_hdr_needs_a_10_bit_profile(machine, make_project):
+    proj = make_project({"name": "One", "hdr": True}, {"name": "Two"}, profile=constants.BDP_S3700)
+    with pytest.raises(PipelineError, match="HDR needs 10-bit video.* for: 01 - One$"):
+        preflight.run_preflight(proj)
+    proj.files[0].hdr = None
+    preflight.run_preflight(proj)
+
+
+def test_languages_are_checked_before_encoding(machine, make_project, monkeypatch):
+    def run(command, **_):
+        rejected = command[0] == "mkvmerge" and "0:english" in command
+        return SimpleNamespace(returncode=2 if rejected else 0, stdout="")
+    monkeypatch.setattr(preflight.subprocess, "run", run)
+    with pytest.raises(PipelineError) as error:
+        preflight.run_preflight(make_project({"name": "One", "aud_lang": "english"}, {"name": "Two", "aud_lang": "eng"}, {"name": "Three"},
+                                            {"name": "Four", "aud_lang": "eng", "sub_lang": "english"}))
+    assert "01 - One: aud_lang 'english' isn't a language code" in str(error.value)
+    assert "04 - Four: sub_lang 'english' isn't a language code" in str(error.value)
+    assert "Four: aud_lang" not in str(error.value)
+    assert "Two" not in str(error.value) and "Three" not in str(error.value)
 
 
 def test_finished_projects_are_skipped(machine, make_project):

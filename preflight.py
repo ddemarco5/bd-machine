@@ -3,6 +3,8 @@ or file shows up straight away instead of hours into an encode."""
 
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 
 from pymediainfo import MediaInfo
 
@@ -21,7 +23,8 @@ def run_preflight(project) -> None:
     """Raise a PipelineError listing everything that would stop `project`."""
     if project.project_state is project.state.DONE:
         return
-    problems = _check_tools(project.profile) + _check_files(project.files) + _check_outputs(project)
+    problems = (_check_tools(project.profile) + _check_files(project.files) + _check_outputs(project)
+                + _check_hdr(project) + _check_languages(project.files))
     if problems:
         raise PipelineError("\n".join(["Can't start the project:", *(f"  - {p}" for p in problems)]))
     print("Preflight checks passed")
@@ -52,6 +55,30 @@ def _check_encoder(codec) -> list:
         return []
     print(result.stdout)
     return [f"ffmpeg can't encode with {codec} on this machine, its output is in the log above"]
+
+
+def _check_hdr(project) -> list:
+    files = [file.title for file in project.files if project.keeps_hdr(file)]
+    if project.profile.is_10_bit or not files:
+        return []
+    return [f"HDR needs 10-bit video, which the profile doesn't use. Remove 'hdr: true' for: {', '.join(files)}"]
+
+
+def _check_languages(files) -> list:
+    """mkvmerge only complains about these once the video has been encoded."""
+    wanted = [(file.title, option, getattr(file, option)) for file in files for option in ("aud_lang", "sub_lang")]
+    languages = {lang for _, _, lang in wanted if lang}
+    if not languages or not shutil.which("mkvmerge"):
+        return []
+    # It accepts more than it lists, so try them out on a tiny subtitle file
+    with tempfile.TemporaryDirectory() as folder:
+        subs = Path(folder) / "test.srt"
+        subs.write_text("1\n00:00:00,000 --> 00:00:01,000\ntest\n", encoding="utf-8")
+        invalid = {lang for lang in languages if subprocess.run(
+            ["mkvmerge", "-o", subs.with_suffix(".mkv"), "--language", f"0:{lang}", subs],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode > 1}
+    return [f"{title}: {option} '{lang}' isn't a language code, use one like 'eng', 'ja' or 'pt-BR'"
+            for title, option, lang in wanted if lang in invalid]
 
 
 def _check_outputs(project) -> list:
