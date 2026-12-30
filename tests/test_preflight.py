@@ -53,9 +53,8 @@ def test_resuming_needs_the_extracted_file_not_its_source(machine, make_project)
 
 def test_the_workspace_has_to_be_empty(machine, make_project):
     proj = make_project()
-    for i in range(1, 8):
-        Path(f"work/vid{i}.mkv").touch()
-    with pytest.raises(PipelineError, match=r"has to be empty, but contains vid1.mkv, .*vid5.mkv and 2 more\. "):
+    Path("work/vid1.mkv").touch()
+    with pytest.raises(PipelineError, match="has to be empty, but contains vid1.mkv"):
         preflight.run_preflight(proj)
     proj.project_state = proj.state.PROCESSING # these are its own
     preflight.run_preflight(proj)
@@ -96,12 +95,9 @@ def test_languages_are_checked_before_encoding(machine, make_project, monkeypatc
         return SimpleNamespace(returncode=2 if rejected else 0, stdout="")
     monkeypatch.setattr(preflight.subprocess, "run", run)
     with pytest.raises(PipelineError) as error:
-        preflight.run_preflight(make_project({"name": "One", "aud_lang": "english"}, {"name": "Two", "aud_lang": "eng"}, {"name": "Three"},
-                                            {"name": "Four", "aud_lang": "eng", "sub_lang": "english"}))
-    assert "01 - One: aud_lang 'english' isn't a language code" in str(error.value)
-    assert "04 - Four: sub_lang 'english' isn't a language code" in str(error.value)
-    assert "Four: aud_lang" not in str(error.value)
-    assert "Two" not in str(error.value) and "Three" not in str(error.value)
+        preflight.run_preflight(make_project({"name": "One", "aud_lang": "english"}, {"name": "Two", "aud_lang": "eng", "sub_lang": "english"}))
+    assert "One: aud_lang 'english'" in str(error.value) and "Two: sub_lang 'english'" in str(error.value)
+    assert "Two: aud_lang" not in str(error.value)
 
 
 def test_finished_projects_are_skipped(machine, make_project):

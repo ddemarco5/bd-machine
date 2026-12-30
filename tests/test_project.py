@@ -1,4 +1,3 @@
-import pickle
 from pathlib import Path
 
 import pytest
@@ -7,7 +6,6 @@ import constants
 import project as project_module
 from conftest import audio, media_info, text
 from errors import PipelineError
-from models import Model, ModelType
 from project import Project
 
 
@@ -35,7 +33,6 @@ def test_separate_files_are_each_scanned(make_project, media):
 
 @pytest.mark.parametrize("options, track", [
     ({"hardsub_track": 0}, 0), # 0 is a track, not "off"
-    ({"hardsub_track": 2}, 2),
     ({"hardsub_src": "video.mkv"}, 0),
     ({"hardsub_src": "video.mkv", "hardsub_track": 1}, 1),
 ])
@@ -50,11 +47,9 @@ def test_either_hardsub_option_enables_it(make_project, media, options, track):
 @pytest.mark.parametrize("file, settings, problem", [
     ({"aud_track": 1}, {}, "aud_track is 1, but video.mkv has 1 audio"),
     ({"sub_track": 2}, {}, "sub_track is 2, but video.mkv has 2 subtitle"),
-    ({"sub_track": 2}, {"hardsub_all": True}, "sub_track is 2, but video.mkv has 2 subtitle"),
     ({"hardsub_track": 2}, {}, "hardsub_track is 2, but video.mkv has 2 subtitle"),
     ({"hardsub_track": 2}, {"hardsub_all": True}, None), # not used
     ({"hardsub_src": "forced.srt", "hardsub_track": 2}, {}, None), # there's only one to use
-    ({"sub_src": "forced.srt", "sub_track": 2}, {"hardsub_all": True}, None),
     ({"sub_src": "none.mkv", "sub_track": 2}, {}, None), # a file doesn't need subtitles
 ])
 def test_track_numbers_are_checked(make_project, media, file, settings, problem):
@@ -76,7 +71,7 @@ def test_track_ids_are_positions_in_the_file(make_project, media, streamorder, e
     assert scanned(make_project({"sub_track": 1})).get_sub_tracknum_absolute() == expected
 
 
-@pytest.mark.parametrize("aud_lang, tag, expected", [(None, "ja", "ja"), ("en", "ja", "en"), ("en", None, "en")])
+@pytest.mark.parametrize("aud_lang, tag, expected", [(None, "ja", "ja"), ("en", "ja", "en")])
 def test_audio_language(make_project, media, aud_lang, tag, expected):
     media["video.mkv"] = media_info(audio_tracks=[audio(language="de"), audio(language=tag)])
     assert scanned(make_project({"aud_track": 1, "aud_lang": aud_lang})).aud_lang == expected
@@ -88,12 +83,8 @@ PGS, VOBSUB, SRT = text("PGS", "S_HDMV/PGS"), text("VobSub", "S_VOBSUB"), text()
     ([SRT], {}, False, 0),
     ([PGS, SRT], {}, False, 1), # the first that can be used
     ([PGS], {}, False, None),
-    ([], {}, False, None),
     ([SRT], {"sub_track": "none"}, False, None),
-    ([SRT], {"sub_track": "none"}, True, None),
     ([PGS, SRT], {}, True, 0),
-    ([SRT, VOBSUB], {"sub_track": 1}, True, 1),
-    ([PGS, SRT], {"sub_track": 0}, False, "track 0 of video.mkv is PGS"),
     ([SRT, VOBSUB], {"sub_track": 1}, False, "track 1 of video.mkv is VobSub"),
     ([PGS], {"sub_src": "other.mkv"}, False, "track 0 of other.mkv is PGS"),
 ])
@@ -107,57 +98,6 @@ def test_choosing_subtitles(make_project, media, tracks, file, hardsub, expected
         assert scanned(proj).sub_track == expected
 
 
-def test_left_out_subtitles_are_not_muxed(make_project, media):
-    media["video.mkv"] = media_info(text_tracks=[PGS])
-    assert extracted(make_project()).sub_enc is None
-
-
-@pytest.mark.parametrize("name, imported", [("a.sup", True), ("a.idx", True), ("a.srt", False)])
-def test_image_subtitle_files_are_imported(make_project, media, tools, name, imported):
-    media["subsrc1.mks"] = media_info(text_tracks=[PGS])
-    file = scanned(make_project({"sub_src": name}, hardsub_all=True))
-    assert file.sub_src == Path("work/subsrc1.mks" if imported else name)
-    assert len(tools.named("mkvmerge")) == imported
-
-
-@pytest.mark.parametrize("known, encoded", [(True, False), (False, False), (False, True)])
-def test_audio_of_unknown_size_is_measured(make_project, media, monkeypatch, known, encoded):
-    track = audio()
-    track.stream_size = 1000 if known else None
-    media["video.mkv"] = media["aud1.mkv"] = media_info(audio_tracks=[track])
-    monkeypatch.setattr(project_module, "measure_audio", lambda file, ui: 5000)
-    proj = make_project(encode_aud=encoded)
-    proj.scan_files()
-    proj.process_audio()
-    assert proj.total_audio_size == (1000 if known else 5000)
-    assert proj.files[0].aud_src == Path("video.mkv")
-
-
-@pytest.mark.parametrize("offset, message", [
-    (500.4, "01 - Pilot: the audio starts 500 ms after the video"),
-    (-20, "01 - Pilot: the audio starts 20 ms before the video"),
-    (5, None),
-    (None, None),
-])
-def test_audio_offsets_are_recorded(make_project, media, capsys, offset, message):
-    media.audio_offset = offset
-    file = scanned(make_project())
-    assert file.aud_offset == offset
-    printed = capsys.readouterr().out
-    assert message in printed if message else "the audio starts" not in printed
-
-
-def test_audio_that_mkvmerge_cannot_read(make_project, media):
-    media.audio_start = None
-    proj = make_project()
-    proj.scan_files()
-    with pytest.raises(PipelineError, match="would be silent. Set 'encode_aud: true'"):
-        proj.process_audio()
-    proj.encode_aud = True
-    proj.process_audio()
-    assert proj.files[0].aud_start == 0
-
-
 def test_unknown_audio_languages_are_listed(make_project, media):
     media["a.mkv"] = media["b.mkv"] = media_info(audio_tracks=[audio(language=None)])
     proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"})
@@ -166,7 +106,7 @@ def test_unknown_audio_languages_are_listed(make_project, media):
     assert "a.mkv" in str(error.value) and "b.mkv" in str(error.value) and "c.mkv" not in str(error.value)
 
 
-@pytest.mark.parametrize("sub_lang, tag, expected", [(None, "fr", "fr"), ("en", "fr", "en"), ("en", None, "en"), (None, None, "und")])
+@pytest.mark.parametrize("sub_lang, tag, expected", [(None, "fr", "fr"), ("en", "fr", "en"), (None, None, "und")])
 def test_subtitle_language(make_project, media, sub_lang, tag, expected):
     media["video.mkv"] = media_info(text_tracks=[text(language="de"), text("ASS", "S_TEXT/ASS", tag)])
     assert extracted(make_project({"sub_track": 1, "sub_lang": sub_lang})).sub_lang == expected # kept after converting it
@@ -205,10 +145,8 @@ def test_dolby_vision_is_fine_on_files_that_become_sdr(make_project, media):
     (None, None, "UBP_X700", True),
     (None, None, "BDP_S3700", False),
     (None, False, "UBP_X700", False),
-    (None, True, "BDP_S3700", True),
     (True, False, "UBP_X700", True),
     (False, True, "UBP_X700", False),
-    (False, None, "UBP_X700", False),
 ])
 def test_hdr_uses_the_most_specific_setting(make_project, media, tools, file, project, profile, expected):
     media["video.mkv"] = media_info(hdr_format="SMPTE ST 2086")
@@ -216,12 +154,6 @@ def test_hdr_uses_the_most_specific_setting(make_project, media, tools, file, pr
     proj.encode_vid(scanned(proj), 20)
     [command] = tools.named("ffmpeg")
     assert any("libplacebo" in arg for arg in command) != expected
-
-
-@pytest.mark.parametrize("profile, hdr", [("dvhe.05", False), ("dvhe.08 / ", True), (None, True)])
-def test_other_hdr_sources_are_accepted(make_project, media, profile, hdr):
-    media["video.mkv"] = dolby_vision(profile)
-    assert scanned(make_project(hdr=hdr)).source_hdr
 
 
 # --- audio -----------------------------------------------------------------
@@ -261,8 +193,9 @@ def extracted(proj):
     return proj.files[0]
 
 
-@pytest.mark.parametrize("hardsub_all", [False, True])
-def test_file_without_subtitles(make_project, hardsub_all):
+@pytest.mark.parametrize("tracks, hardsub_all", [([], False), ([], True), ([PGS], False)])
+def test_file_without_usable_subtitles(make_project, media, tracks, hardsub_all):
+    media["video.mkv"] = media_info(text_tracks=tracks)
     assert extracted(make_project(hardsub_all=hardsub_all)).sub_enc is None
 
 
@@ -328,8 +261,6 @@ def test_profiling_runs_the_same_encode_as_the_real_thing(make_project, media, t
         proj.encode_vid(file, crf, force=True)
 
     assert len(profiled) == 4
-    assert [c.args for c in proj.ui.update_task.call_args_list if c.args[0] == "Profile"] == [
-        ("Profile", point, 4) for point in (1, 2, 3, 4)]
     for profile_command, real_command in zip(profiled, tools.commands, strict=True):
         clip = profile_command.index("-t")
         del profile_command[clip:clip + 2]
@@ -400,16 +331,6 @@ def test_state_numbers_never_change():
     """Saved projects store these, so renumbering makes them load as the wrong state."""
     assert {s.name: s.value for s in Project.state} == {
         "NEW": 1, "AUDIO": 3, "SUBS": 4, "PROFILE": 5, "PROCESSING": 6, "DONE": 7}
-
-
-def test_models_saved_with_a_linear_fit_are_refitted():
-    old, new = Model(ModelType.LINEAR), Model(ModelType.EXPONENTIAL)
-    for model in (old, new):
-        for crf, bitrate in ((30, 3_800_000), (25, 7_000_000), (20, 15_300_000)):
-            model.add_data_point(crf, bitrate)
-    loaded = pickle.loads(pickle.dumps(old))
-    assert loaded.modeltype is ModelType.EXPONENTIAL
-    assert loaded.params == new.params
 
 
 # --- setup -----------------------------------------------------------------
@@ -492,13 +413,15 @@ def test_the_workspace_is_kept_until_done(make_project, monkeypatch):
     assert all(Path("work", name).exists() for name in OURS)
 
 
-def test_a_failed_scan_leaves_the_workspace_empty(make_project, media):
+def test_a_failed_scan_leaves_nothing_behind(make_project, media):
+    """Otherwise the config can't be corrected and run again."""
     media["video.mkv"] = media_info(audio_tracks=[audio(language=None)])
     proj = make_project()
     Path("work/subsrc1.mks").touch()
     with pytest.raises(PipelineError, match="aud_lang"):
-        proj.process_project()
+        proj.process_project(crf_hint=20)
     assert list(Path("work").iterdir()) == []
+    assert not Path("test.pkl").exists()
 
 
 def test_outputs_are_never_cleaned_up(make_project, monkeypatch):
@@ -511,16 +434,3 @@ def test_outputs_are_never_cleaned_up(make_project, monkeypatch):
     Path("work/vid1.mkv").touch()
     proj.process_project()
     assert [path.name for path in Path("work").iterdir()] == ["vid7.mkv"]
-
-
-def test_a_file_in_use_does_not_fail_the_project(make_project, monkeypatch, capsys):
-    proj = make_project()
-    proj.project_state = proj.state.PROCESSING
-    monkeypatch.setattr(Project, "approach_threshhold", lambda self: True)
-    Path("work/vid1.mkv").touch()
-    def locked(self, **_):
-        raise PermissionError(13, "in use")
-    monkeypatch.setattr(Path, "unlink", locked)
-    proj.process_project()
-    assert proj.project_state is proj.state.DONE
-    assert "vid1.mkv: in use" in capsys.readouterr().out

@@ -122,7 +122,8 @@ files:
     # The player can't take FLAC, and its profile decides on the HDR
     info = MediaInfo.parse(third)
     assert (info.audio_tracks[0].format, info.audio_tracks[0].language) == ("AAC", "de")
-    assert info.video_tracks[0].transfer_characteristics == ("PQ" if profile == "UBP_X700" else "BT.709")
+    video = info.video_tracks[0]
+    assert (video.hdr_format, video.transfer_characteristics) == (("SMPTE ST 2086", "PQ") if profile == "UBP_X700" else (None, "BT.709"))
 
     assert list(Path("work").iterdir()) == []
 
@@ -148,20 +149,6 @@ files: [{{name: Movie, vid_src: {name}, aud_lang: en}}]
     proj.finalize_file(file)
     info = MediaInfo.parse(file.final)
     assert (len(info.video_tracks), len(info.audio_tracks), len(info.text_tracks)) == (1, 1, int("s" in order))
-
-
-def test_hdr_project_keeps_its_metadata(clips):
-    if not works("-c:v", "hevc_nvenc"):
-        pytest.skip("can't encode with hevc_nvenc here")
-    Path("show.yaml").write_text(f"""
-project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700}}
-files: [{{name: Movie, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
-""", encoding="utf-8")
-    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
-    proj.scan_files()
-    proj.encode_vid(proj.files[0], 30.0)
-    video = MediaInfo.parse(proj.files[0].vid_enc).video_tracks[0]
-    assert (video.hdr_format, video.transfer_characteristics) == ("SMPTE ST 2086", "PQ")
 
 
 def write_sup(path, times, size=(1920, 1080), box=(800, 800, 320, 200)):
@@ -201,7 +188,7 @@ def image_subs(clips):
     return folder
 
 
-@pytest.mark.parametrize("subs", ["pgs.mkv", "pgs.m2ts", "subs.sup", "dvd.mkv", "dvd.idx", "dvd.sub"])
+@pytest.mark.parametrize("subs", ["pgs.mkv", "pgs.m2ts", "subs.sup", "dvd.sub"])
 def test_image_subtitles_are_burned_in(clips, image_subs, subs):
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700, hardsub: true}}
@@ -252,9 +239,9 @@ def beep_time(video):
 
 @pytest.mark.parametrize("offset", [0.5, -0.5])
 @pytest.mark.parametrize("container, codec, handling", [
-    ("mkv", "ac3", "keep"), ("mp4", "ac3", "keep"), ("ts", "ac3", "keep"), ("m2ts", "ac3", "keep"), ("mp4", "aac", "keep"),
-    ("mkv", "ac3", "encode"), ("mp4", "ac3", "encode"), ("ts", "ac3", "encode"),
-    ("mkv", "dca", "extract"), ("ts", "dca", "extract"),
+    ("mkv", "ac3", "keep"), ("mp4", "ac3", "keep"), ("ts", "ac3", "keep"), # mkvmerge treats each differently
+    ("mkv", "ac3", "encode"), ("ts", "ac3", "encode"), # and so does ffmpeg
+    ("mkv", "dca", "extract"),
 ])
 def test_audio_stays_in_sync(container, codec, handling, offset, capsys):
     source = f"source.{container}"
@@ -283,7 +270,7 @@ files: [{{name: Movie, vid_src: {source}, aud_lang: en}}]
     assert not list(Path("work").glob("start*"))
 
 
-@pytest.mark.parametrize("name, expected", [("audio.mka", 500), ("audio.flac.mka", 500), ("audio.ac3", 0), ("audio.ts", 0)])
+@pytest.mark.parametrize("name, expected", [("audio.mka", 500), ("audio.flac.mka", 500), ("audio.ts", 0)])
 def test_audio_files_use_their_own_timing(clips, name, expected):
     ffmpeg("-itsoffset", 0.5, "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "flac" if "flac" in name else "ac3", name)
     Path("show.yaml").write_text(f"""

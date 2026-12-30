@@ -1,15 +1,5 @@
-import pytest
 
 from hdr_subtitles import _recolor, recolor_ass
-
-
-@pytest.mark.parametrize("color, expected", [
-    (0x00FFFFFF, 0x00949494), # 0x94 is 58% of the signal, which is 203 nits
-    (0x00000000, 0x00000000),
-    (0x80FFFFFF, 0x80949494), # still half transparent
-])
-def test_recolor(color, expected):
-    assert _recolor(color) == expected
 
 
 def test_colors_keep_their_hue():

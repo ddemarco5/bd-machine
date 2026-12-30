@@ -6,7 +6,7 @@ a forced one, asks the user how to resolve text mismatches, and ensures the
 following surviving subtitle does not start before the forced subtitle ends.
 
 Usage:
-    python forcedstripper.py FULL.srt FORCED.srt OUTPUT.srt \
+    python tools/forcedstripper.py FULL.srt FORCED.srt OUTPUT.srt \
         [--window-ms 0] [--min-duration-ms 500] [--gap-ms 1]
 """
 

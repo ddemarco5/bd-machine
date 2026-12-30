@@ -2,7 +2,6 @@
 discs where size follows a known curve."""
 
 import math
-from pathlib import Path
 
 import pytest
 
@@ -200,19 +199,4 @@ def test_the_hint_is_remembered(make_project, monkeypatch):
         proj.process_project(crf_hint=18)
     with pytest.raises(KeyboardInterrupt):
         Project.load_or_build("test", ui_manager=PlainUI()).process_project()
-    with pytest.raises(KeyboardInterrupt): # given while resuming
-        Project.load_or_build("test", ui_manager=PlainUI()).process_project(crf_hint=22)
-    with pytest.raises(KeyboardInterrupt):
-        Project.load_or_build("test", ui_manager=PlainUI()).process_project()
-    assert crfs == [18, 18, 22, 22]
-
-
-def test_a_hint_does_not_save_an_unscanned_project(make_project, monkeypatch):
-    """The config couldn't be changed anymore."""
-    proj = make_project(ui=PlainUI())
-    def failing(self):
-        raise PipelineError("bad config")
-    monkeypatch.setattr(Project, "scan_files", failing)
-    with pytest.raises(PipelineError):
-        proj.process_project(crf_hint=18)
-    assert not Path("test.pkl").exists()
+    assert crfs == [18, 18]

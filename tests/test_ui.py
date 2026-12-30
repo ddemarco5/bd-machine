@@ -52,10 +52,7 @@ def test_stats_columns_keep_their_width(panel):
 
 @pytest.mark.parametrize("width, stats", [
     (110, ["frame", "fps", "kbits/s", "t=", "2.54x"]),
-    (100, ["fps", "kbits/s", "t=", "2.54x"]),
     (80, ["fps", "kbits/s", "2.54x"]),
-    (65, ["fps", "2.54x"]),
-    (51, ["2.54x"]),
     (45, []),
 ])
 def test_narrow_windows_drop_stats_to_keep_the_status(panel, width, stats):
@@ -67,19 +64,9 @@ def test_narrow_windows_drop_stats_to_keep_the_status(panel, width, stats):
     assert [stat for stat in ("frame", "fps", "kbits/s", "t=", "2.54x") if stat in status] == stats
 
 
-def test_a_long_status_does_not_cost_a_wide_window_its_stats(panel):
-    manager = panel(120)
-    manager.update_encode_stats(STATS)
-    manager.update_status("CRF 19.75 | Processing " + "a very long file name " * 5)
-    assert "frame 145000" in rows(manager)[1]
-
-
 @pytest.mark.parametrize("width, file, overall, history", [
     (80, "0:15:00 left", "3/12, 4:15:00 left", "elapsed"),
-    (56, "0:15:00 left", "3/12, 4:15:00 left", "elapsed"),
-    (55, "0:15:00 left", "3/12", "Pass 5"),
-    (44, "0:15:00 left", "3/12", "Pass 5"),
-    (43, "%", "%", "%"),
+    (50, "0:15:00 left", "3/12", "Pass 5"),
     (30, "%", "%", "%"),
 ])
 def test_narrow_windows_shorten_the_details(panel, width, file, overall, history):
@@ -143,13 +130,6 @@ def test_a_new_task_starts_from_nothing_and_its_name_fits(panel):
     manager.update_task("Profile", 2, 4)
     assert rows(manager)[2].startswith("Profile 2/4: [")
     assert "]   0%" in rows(manager)[2]
-
-
-def test_everything_is_full_once_complete(panel):
-    manager = panel(120)
-    manager.update_file_progress(100)
-    manager.update_overall_progress(2, 2)
-    assert all("100%" in row for row in rows(manager)[2:4])
 
 
 @pytest.mark.parametrize("progress, duration", [

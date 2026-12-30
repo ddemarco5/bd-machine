@@ -15,8 +15,9 @@ def write(path, *subs):
 
 
 @pytest.fixture
-def strip(monkeypatch):
+def strip(monkeypatch, tmp_path):
     """Run the tool on full.srt and forced.srt, typing each of `answers`."""
+    monkeypatch.chdir(tmp_path)
     def run(*answers):
         monkeypatch.setattr(sys, "argv", ["forcedstripper", "full.srt", "forced.srt", "out.srt"])
         monkeypatch.setattr(sys, "stdin", io.StringIO("".join(a + "\n" for a in answers)))
