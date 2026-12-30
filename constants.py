@@ -43,7 +43,7 @@ class PlayerProfile:
     # What the player can show, out of HDR_FORMATS. HDR sources are kept in HDR if there are
     # any, unless the project or file says otherwise
     hdr_formats: tuple[str, ...]
-    video_max_bitrate: str | None = None # required for hevc_nvenc, which uses it for 2-pass
+    video_max_bitrate: str | None = None # required for hevc_nvenc
 
     # audio info
     audio_codec: str # what we encode to if the source codec isn't supported

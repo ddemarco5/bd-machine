@@ -292,16 +292,25 @@ def encode_video(file, out_path, profile, crf, hardsub, fontsdir, ui_manager: UI
                          "-tier", "high",
                          "-tune", "uhq",
                          "-multipass", "fullres",
+                         "-b_ref_mode", "middle",
                          "-lookahead_level", "auto"]
         else:
             # NVENC -cq is 8.8 fixed-point but the driver only honors the top 2 bits
             # of the fractional byte (see constants.NVENC_CQ_STEP). Quantize here so
             # every caller passes a value the encoder can actually act on.
             crf = round(crf / constants.NVENC_CQ_STEP) * constants.NVENC_CQ_STEP
+            # Without a maxrate the driver limits us to around 35 Mbps, which makes every CQ
+            # below about 20 come out nearly the same.
+            # There's no bufsize, as ffmpeg ignores it in CQ mode.
+            # Measured on 4k film, uhq's temporal filter (a denoiser) costs 5-8% more bitrate for
+            # the same quality, b_ref_mode "middle" 1-2% more than "each", and multipass 1-2% more
+            # than leaving it off.
             rate_args = ["-cq", str(crf),
+                         "-maxrate", profile.video_max_bitrate,
                          "-tune", "uhq",
-                         "-bufsize", "160M",
                          "-tier", "high",
+                         "-tf_level", "0",
+                         "-b_ref_mode", "each",
                          "-lookahead_level", "3"]
         encoder_args = [
             # "-pix_fmt", profile.pixel_format,
@@ -311,8 +320,8 @@ def encode_video(file, out_path, profile, crf, hardsub, fontsdir, ui_manager: UI
             "-preset", "p7",
             "-spatial-aq", "1",
             "-temporal-aq", "1",
-            "-b_ref_mode", "2",
             "-profile:v", "main10",
+            "-highbitdepth", "1", # 8-bit sources stay 8-bit without this, even with main10
             "-rc-lookahead", "40",
         ]
     else:

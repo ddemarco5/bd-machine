@@ -587,7 +587,9 @@ class Project:
 
     
     # Run this to build a baseline crf dataset for each of our sources
-    def profile_crf_curve(self, range_lo=20, range_hi=30) -> None:
+    # The defaults cover about 4 to 50 Mbps of 4k. The curve isn't quite the straight line (in log
+    # bitrate) that we fit, so an even wider range makes the estimate worse in the middle
+    def profile_crf_curve(self, range_lo=18, range_hi=32) -> None:
         # How many points to profile. Our model needs at least 3 to fit
         stepsize = 4
         # High crf to low crf to save time in case we're monitoring live

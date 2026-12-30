@@ -99,6 +99,18 @@ def test_nvenc_cq_is_rounded_to_what_the_driver_honours(tools):
     assert "-b:v" not in command
 
 
+def test_nvenc_cq_is_not_held_back_by_the_drivers_own_limit(tools):
+    assert option(encode(tools), "-maxrate") == constants.UBP_X700.video_max_bitrate
+
+
+@pytest.mark.parametrize("two_pass, b_ref_mode", [(False, "each"), (True, "middle")])
+def test_nvenc_quality_options_depend_on_the_mode(tools, two_pass, b_ref_mode):
+    command = encode(tools, crf=18_000_000 if two_pass else 20, two_pass=two_pass)
+    assert option(command, "-b_ref_mode") == b_ref_mode
+    assert ("-tf_level" in command) is not two_pass
+    assert option(command, "-highbitdepth") == "1"
+
+
 def test_two_pass_targets_a_bitrate(tools):
     command = encode(tools, crf=18_000_000.7, two_pass=True)
     assert option(command, "-b:v") == "18000000"
