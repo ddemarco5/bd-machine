@@ -147,3 +147,4 @@ def test_main_reports_errors_without_a_traceback():
     assert "ERROR: bad.yaml: 'project' has unknown keys: ['hdrr']" in output
     assert "Traceback" not in output
     assert "\x1b" not in output
+    assert "ERROR: bad.yaml" in Path("bad.log").read_text(encoding="utf-8")

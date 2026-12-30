@@ -1,5 +1,6 @@
 # Pickled stuff
 *.pkl
+*.log
 
 # work directories
 /workspace/

@@ -25,9 +25,12 @@ import episode as ep
 from runner import Progress
 
 
-def create_ui():
-    """The panel needs a terminal, so only write the log if we're going to a file or pipe."""
-    return UIManager() if sys.__stdout__.isatty() else PlainUI()
+def create_ui(run_log=None):
+    """The panel needs a terminal, so only write the log if we're going to a file or pipe.
+
+    Everything logged is also saved to `run_log`, if there is one.
+    """
+    return UIManager(run_log) if sys.__stdout__.isatty() else PlainUI(run_log)
 
 
 class PlainUI:
@@ -36,7 +39,8 @@ class PlainUI:
     be able to do, for UIManager to build on.
     """
 
-    def __init__(self):
+    def __init__(self, run_log=None):
+        self._run_log = run_log
         # force_styling=None turns off all styling
         self.term = Terminal(force_styling=None)
         # Always write to the real stdout so we bypass any redirector.
@@ -52,7 +56,9 @@ class PlainUI:
         return False
 
     def log(self, message: str):
-        self._write(self.term.strip_seqs(message).rstrip() + "\n")
+        msg = self.term.strip_seqs(message).rstrip()
+        self._save(msg)
+        self._write(msg + "\n")
 
     def ask(self, question: str) -> str:
         """Ask the user something, and return what they type."""
@@ -82,6 +88,16 @@ class PlainUI:
     def set_history(self, values):
         pass
 
+    def _save(self, line: str):
+        if self._run_log is None:
+            return
+        try:
+            self._run_log.write(line)
+        except OSError as e:
+            # Not worth stopping an encode for
+            self._run_log = None
+            self.log(f"Couldn't write to the log file, it won't have anything after this: {e}")
+
     def _write(self, s: str):
         self._out.write(s)
         self._out.flush()
@@ -106,8 +122,8 @@ class UIManager(PlainUI):
     # on every use, which waits for and reads from the keyboard.)
     SYNC_START, SYNC_END = "\x1b[?2026h", "\x1b[?2026l"
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, run_log=None):
+        super().__init__(run_log)
         self.term = Terminal()
         self._lock = threading.RLock()
         self._status = "Initializing..."
@@ -356,6 +372,7 @@ class UIManager(PlainUI):
     def log(self, message: str):
         msg = self.term.strip_seqs(message).rstrip()
         with self._lock:
+            self._save(msg)
             self._scrollback.append(msg)
             if not self._running:
                 # Not print(), as that could be redirected right back to us
