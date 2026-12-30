@@ -21,6 +21,7 @@ Schema (see example.yaml):
         ep_num: <int>          # optional, for episodes of a show
         source: <int>          # optional, counted from 1, default 1
         hdr: <bool>            # optional, defaults to the project's
+        hardsub: <bool>        # optional, defaults to the project's
         aud_track: <int>       # optional, default 0
         aud_lang: <str>        # optional, defaults to the audio track's own language tag
         sub_track: <int>       # optional, or none to leave them out. Defaults to the first text track,
@@ -122,6 +123,7 @@ FILE_SETTINGS = {
     "ep_num": _optional(_number),
     "source": _source,
     "hdr": _optional(_bool),
+    "hardsub": _optional(_bool),
     "aud_src": _optional(_text),
     "sub_src": _optional(_text),
     "hardsub_src": _optional(_text),

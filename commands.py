@@ -253,7 +253,7 @@ def _image_subs_graph(file, profile, filters, hdr) -> str:
         f"[video][subs]overlay=x=(W-w)/2:y=(H-h)/2:format={overlay_format}:shortest=1[out]"])
 
 # The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
-def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, *,
+def encode_video(file, out_path, profile, crf, hardsub, fontsdir, ui_manager: UIManager, *,
                  cropstring, scalestring, videotune, keephdr, two_pass,
                  start_time=None, stop_time=None) -> Path:
   
@@ -357,13 +357,13 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
     # These go after tonemapping, which would make the rest of the picture darker to fit bright text
     image_subs = None
     hdr_text_subs = None
-    if ((hardsub_all and file.sub_enc) or 
+    if ((hardsub and file.sub_enc) or 
         file.hardsub_enc):
-        if hardsub_all:
-            print("Adding global hardsub")
+        if hardsub:
+            print("Burning in sub_track")
             sub_source = file.sub_enc
         else:
-            print("Adding local hardsub")
+            print("Burning in hardsub_track")
             sub_source = file.hardsub_enc
         if sub_source.suffix == IMAGE_SUBS_SUFFIX:
             image_subs = sub_source
@@ -486,7 +486,7 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
     _run_ffmpeg(command, ui_manager, f"Extracting {fmt or 'unknown'} subtitles to {outfile.name}")
     return outfile
 
-def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path:
+def mux_mkv(file, out_path, ui_manager: UIManager, hardsub=False) -> Path:
     outfile = out_path / file.output_filename
     
     #aud_track = file.audio_info.audio_tracks[file.aud_track].streamorder
@@ -526,10 +526,9 @@ def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path
     ]
     
     track_order = ["--track-order", f"0:0,1:{aud_track}"]
-    # If we aren't hardsubbing the file (either project-wide via
-    # hardsub_global or per-file via hardsub_enc), include the sub track.
+    # Include the sub track, unless that's what we burned in.
     # Files without any subtitles have no sub_enc at all.
-    if file.sub_enc and (not hardsub_global or file.hardsub_enc):
+    if file.sub_enc and (not hardsub or file.hardsub_enc):
         sub_track = str(file.get_sub_tracknum_absolute())
         command = command + ["--no-video", "--no-audio", "--no-chapters", "--no-track-tags", "--no-global-tags","--no-attachments"]
         command = command + ["--subtitle-tracks", sub_track]

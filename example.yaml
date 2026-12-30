@@ -1,131 +1,88 @@
-# Every option bd-machine accepts. Options that are commented out are optional,
-# and show an example value rather than their default.
+# Every option bd-machine accepts. Commented out options are optional, and show an example value.
 #
-# The project is named after this file, and its progress is saved to <name>.pkl in
-# the directory you run from. Options can't be changed once that exists, so delete it to
-# start over with a different config.
-#
-# Relative paths start from the directory you run from, not from this file.
-# Single quotes ' must be used if using windows' \ directory delimiter
+# Progress is saved to <this file's name>.pkl. Delete that to start over or change options.
+# Relative paths start from the directory you run from. Use single quotes for paths with a \
 
 project:
-  # --- Required ---
-
-  # Where intermediate files go (encoded video, audio and extracted subtitles).
-  # Has to be empty when starting a project, and is cleaned up when it's done.
-  # This and the two directories below are created if missing.
+  # Temporary files, has to be empty when starting a project
   work_dir: workspace
 
-  # Where the finished files go, as "<name>.mkv", or "<ep_num> - <name>.mkv" for episodes
+  # Finished files, as "<name>.mkv" or "<ep_num> - <name>.mkv"
   output_dir: encoded
 
-  # Fonts for burned in subtitles. Fonts attached to the source mkv are extracted to
-  # here, add any others yourself. Can't be the same directory as work_dir.
+  # Fonts for burned in subtitles. Fonts attached to an mkv are added automatically
   fonts_dir: fonts
 
-  # The player to encode for, which picks the codecs and quality limits (see constants.py)
-  #   UBP_X700:  4K HDR blu-ray player, 10-bit HEVC (needs an NVIDIA GPU)
-  #   BDP_S3700: 1080p SDR blu-ray player, 8-bit H.264
+  # UBP_X700:  4K HDR, 10-bit HEVC (needs an NVIDIA GPU)
+  # BDP_S3700: 1080p SDR, H.264
   profile: UBP_X700
 
-  # --- Optional ---
-
-  # Size that all of the files together should fill
-  #   BD_SIZE:    single layer BD-R, 25GB (default)
-  #   BD_DL_SIZE: dual layer BD-R, 50GB
+  # Total size to fill: BD_SIZE (25GB, default) or BD_DL_SIZE (50GB)
   target_size: BD_SIZE
 
-  # true:  keep HDR sources in HDR. Needs a 10-bit profile, and Dolby Vision profile 5
-  #        sources aren't supported
-  # false: convert HDR sources to SDR
-  # Defaults to what suits the profile: true for UBP_X700, false for BDP_S3700.
-  # SDR sources stay SDR either way
+  # Keep HDR sources in HDR, or convert them to SDR. Defaults to what the profile supports.
+  # Dolby Vision profile 5 can only be converted
   # hdr: false
 
-  # true:  burn each file's sub_track into the video, leaving no subtitle track in
-  #        the output. The hardsub_src and hardsub_track file options are ignored
-  # false: include sub_track as a subtitle track that can be turned off (default)
+  # Burn sub_track into the video, instead of adding it as a separate track (default: false)
   hardsub: true
 
-  # true:  always re-encode audio, to stereo in the profile's codec (AAC)
-  # false: only re-encode audio that the player doesn't support (default)
+  # Re-encode all audio to stereo AAC, not just what the player doesn't support (default: false)
   encode_aud: false
 
-  # Crop the video, as width:height:x:y in source pixels. x and y are the top left corner
-  # of what's kept. Used as is by ffmpeg's crop filter, keep the quotes.
+  # ffmpeg crop, as width:height:x:y
   # cropstring: "3840:1600:0:280"
 
-  # Resize the video (after cropping), as width:height. -2 works out that side from the
-  # aspect ratio. Used as is by ffmpeg's scale filter, keep the quotes. By default, video
-  # that's larger than the profile's resolution is scaled down to fit.
+  # ffmpeg scale, after cropping. By default, video too large for the profile is scaled to fit
   # scalestring: "1920:-2"
 
-  # Tune the encoder for a type of content, passed to ffmpeg as -tune. Values depend on
-  # the profile's encoder:
-  #   BDP_S3700 (libx264):   film, animation, grain, ... (default: none)
-  #   UBP_X700 (hevc_nvenc): hq, uhq, ... (default: uhq)
+  # ffmpeg -tune, such as film or animation for BDP_S3700, and hq or uhq for UBP_X700
   # videotune: uhq
 
-# Everything to put on the disc, such as the episodes of a show or a couple of movies
 files:
-    # --- Required ---
-
-    # File to take the video from
   - vid_src: "/video/path.mkv"
 
-    # Used as the output filename. Keep the quotes, YAML would read 1917 or 007 as a number
+    # Output filename
     name: "Pilot"
 
-    # --- Optional ---
-
-    # Episode number, a whole number without quotes. Put in front of the output filename,
-    # as in "01 - Pilot.mkv". Leave it out for movies
+    # Leave out for movies
     ep_num: 1
 
-    # Number of the video source this is from, such as a disc or a release, counted from 1
-    # (default). Sources compress differently, so the first file of each one is test
-    # encoded to estimate the quality that fills the disc. Give files that look very
-    # different their own number, the rest can leave this out
+    # Which disc or release this is from, counted from 1 (default). Each source gets its own
+    # quality estimate, so use a different number for files that look very different
     # source: 1
 
-    # Same as the project's `hdr`, but for just this file. Defaults to the project's. HDR
-    # and SDR compress differently, so when mixing them give each its own `source` number
+    # Overrides the project's hdr. Don't mix HDR and SDR in one source
     # hdr: false
 
-    # File to take the audio from. Defaults to vid_src
+    # Overrides the project's hardsub
+    # hardsub: false
+
+    # Defaults to vid_src
     # aud_src: "/audio/path.mka"
 
-    # Audio track to use from aud_src. Tracks are counted from 0 and separately for each
-    # type, so 0 is the first audio track (default)
+    # Counted from 0, among the audio tracks only (default: 0)
     aud_track: 0
 
-    # Language to tag the audio with, as a code such as "eng", "ja" or "pt-BR". Defaults to
-    # the audio track's own tag, and is required if it doesn't have one. Keep the quotes,
-    # YAML would read no (Norwegian) as false
+    # Required if the audio track has no language tag. Keep the quotes, YAML reads no as false
     # aud_lang: "eng"
 
-    # File to take the subtitles from, either a video or a subtitle file (.srt, .ass, .sup,
-    # .idx, ...). Defaults to vid_src
+    # A video or subtitle file, defaults to vid_src
     # sub_src: "/subtitle/path.srt"
 
-    # Subtitle track to use from sub_src, counted from 0, or none to leave subtitles out.
-    # Defaults to the first text track, or to track 0 when `hardsub` is true. When `hardsub`
-    # is false, text (SRT, ASS, ...) is converted to SRT, which loses any ASS styling, and
-    # image subtitles (PGS, VobSub) can't be used as they can only be burned in
+    # Counted from 0, or none for no subtitles. Defaults to the first text track, or 0 with hardsub.
+    # Without hardsub, ASS loses its styling and image subtitles (PGS, VobSub) can't be used
     sub_track: 2
 
-    # Language to tag the subtitles with, like aud_lang. Defaults to the subtitle track's own
-    # tag, or undetermined if it doesn't have one, which is always the case for .srt files.
-    # Not used when `hardsub` is true
+    # Defaults to the subtitle track's own tag
     # sub_lang: "eng"
 
-    # Burn in a second subtitle track, such as forced subtitles for foreign dialogue, and
-    # still include sub_track as normal. Only used when `hardsub` is false. Setting either
-    # of these turns it on, the other then defaults to vid_src or track 0
+    # Burn in a second track, such as forced subtitles, and still include sub_track.
+    # Set either or both, only used without hardsub
     # hardsub_src: "/subtitle/forced.ass"
     # hardsub_track: 0
 
-  # A movie, which would be written to "Some Movie.mkv"
+  # A movie
   - vid_src: "/video/path.mkv"
     name: "Some Movie"
     aud_track: 0

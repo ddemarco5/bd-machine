@@ -219,6 +219,37 @@ def test_per_file_hardsub_keeps_the_soft_track(make_project, media):
     assert file.sub_enc == Path("video.mkv")
 
 
+@pytest.mark.parametrize("file, project, expected", [
+    (None, False, False),
+    (None, True, True),
+    (True, False, True),
+    (False, True, False),
+])
+def test_hardsub_uses_the_most_specific_setting(make_project, media, tools, file, project, expected):
+    media["video.mkv"] = media_info(text_tracks=[PGS, text("ASS", "S_TEXT/ASS")])
+    media["sub1.srt"] = media["sub2.srt"] = media_info(text_tracks=[text()])
+    proj = make_project({"hardsub": file, "sub_track": 1}, {"hardsub": not expected, "sub_track": 1}, hardsub_all=project)
+    extracted(proj)
+    proj.process_audio()
+    for number, (file, burned_in) in enumerate(zip(proj.files, (expected, not expected)), start=1):
+        assert file.sub_enc == Path(f"work/sub{number}.{'ass' if burned_in else 'srt'}")
+        proj.encode_vid(file, 20)
+        assert any("subtitles=" in arg for arg in tools.commands[-1]) == burned_in
+        proj.finalize_file(file)
+        assert ("--subtitle-tracks" in tools.named("mkvmerge")[-1]) != burned_in
+
+
+def test_a_file_can_burn_in_image_subtitles(make_project, media):
+    media["video.mkv"] = media_info(text_tracks=[PGS])
+    assert extracted(make_project({"hardsub": True})).sub_enc == Path("work/sub1.mks")
+
+
+def test_a_file_can_keep_its_track_and_burn_in_another(make_project, media):
+    media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")])
+    file = extracted(make_project({"hardsub": False, "hardsub_track": 1}, hardsub_all=True))
+    assert (file.sub_enc, file.hardsub_enc) == (Path("video.mkv"), Path("work/hsub1.ass"))
+
+
 def test_fonts_come_from_the_file_being_burned_in(make_project, media, tools):
     media["video.mkv"] = media_info(text_tracks=[text()], attachments="wrong.ttf")
     media["forced.mkv"] = media_info(text_tracks=[text("ASS", "S_TEXT/ASS")], attachments="a.ttf / b.ttf")

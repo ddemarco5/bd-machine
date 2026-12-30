@@ -15,11 +15,11 @@ from project import Project
 
 def audio(format="AC-3", other=None, profile=None, language="en"):
     return SimpleNamespace(format=format, other_format=[other or format], format_profile=profile, stream_size=1000,
-                           language=language)
+                           language=language, streamorder=None)
 
 
 def text(format="UTF-8", codec_id="S_TEXT/UTF8", language=None):
-    return SimpleNamespace(format=format, codec_id=codec_id, language=language)
+    return SimpleNamespace(format=format, codec_id=codec_id, language=language, streamorder=None)
 
 
 def media_info(audio_tracks=None, text_tracks=(), attachments=None, bit_rate=5_000_000, file_size=1000, **video):

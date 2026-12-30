@@ -149,6 +149,11 @@ class Project:
         then the project's, then the profile's."""
         return next(hdr for hdr in (file.hdr, self.hdr, self.profile.hdr) if hdr is not None)
 
+    def burns_in_subs(self, file: MediaFile) -> bool:
+        """Should `file` get its sub_track burned in, instead of included as a track? The
+        file's own setting goes first, then the project's."""
+        return self.hardsub_all if file.hardsub is None else file.hardsub
+
     # The money, we'll bisect our crf taking into account the percentage from various sources  
     def calc_target_crf(self):
         runtimes = [0] * len(self.sources) # in ms
@@ -250,7 +255,7 @@ class Project:
 
         # If we don't have to burn in the subs we can save the passed src as the final data to be muxxed.
         # Audio isn't handled here as process_audio has to check its codec first.
-        if not self.hardsub_all:
+        if not self.burns_in_subs(file):
             file.sub_enc = file.sub_src
 
         self.files.append(file)
@@ -291,7 +296,7 @@ class Project:
             tracks = file.sub_info.text_tracks
             if file.sub_track == NO_SUBS or not tracks:
                 file.sub_track = None
-            elif self.hardsub_all:
+            elif self.burns_in_subs(file):
                 file.sub_track = file.sub_track or 0
             else:
                 asked_for = file.sub_track is not None or file.sub_src != file.vid_src
@@ -305,8 +310,8 @@ class Project:
                     images.append(f"{file.title}: track {file.sub_track} of {file.sub_src} is {tracks[file.sub_track].format}")
         if images:
             raise PipelineError("\n".join([
-                "Image subtitles (PGS and VobSub) can only be burned into the video. Set 'hardsub: true' in the "
-                "'project' section of the YAML to do that, or set 'sub_track' to a text track or to none:",
+                "Image subtitles (PGS and VobSub) can only be burned into the video. Set 'hardsub: true' on "
+                "these files in the YAML to do that, or set 'sub_track' to a text track or to none:",
                 *(f"  - {i}" for i in images)]))
 
     def _check_track_numbers(self):
@@ -317,9 +322,9 @@ class Project:
             wanted = [("aud_track", file.aud_track, file.audio_info.audio_tracks, "audio", file.aud_src)]
             # Burning in an .srt uses the whole file,
             # so the track number doesn't matter there
-            if file.sub_track is not None and not (self.hardsub_all and file.sub_src.suffix.lower() == ".srt"):
+            if file.sub_track is not None and not (self.burns_in_subs(file) and file.sub_src.suffix.lower() == ".srt"):
                 wanted.append(("sub_track", file.sub_track, file.sub_info.text_tracks, "subtitle", file.sub_src))
-            if file.hardsub_src and not self.hardsub_all and file.hardsub_src.suffix.lower() != ".srt":
+            if file.hardsub_src and not self.burns_in_subs(file) and file.hardsub_src.suffix.lower() != ".srt":
                 wanted.append(("hardsub_track", file.hardsub_track, file.hardsub_info.text_tracks, "subtitle", file.hardsub_src))
             problems += [f"{file.title}: {option} is {track}, but {src} has {len(tracks)} {kind} track(s)"
                          for option, track, tracks, kind, src in wanted if track >= len(tracks)]
@@ -335,7 +340,7 @@ class Project:
             file.aud_lang = file.aud_lang or file.audio_info.audio_tracks[file.aud_track].language
             if not file.aud_lang:
                 unknown.append(f"{file.title}: audio track {file.aud_track} of {file.aud_src}")
-            if file.sub_track is not None and not self.hardsub_all:
+            if file.sub_track is not None and not self.burns_in_subs(file):
                 file.sub_lang = file.sub_lang or file.sub_info.text_tracks[file.sub_track].language or "und"
         if unknown:
             raise PipelineError("\n".join([
@@ -443,7 +448,7 @@ class Project:
                 file.sub_enc = None
 
             # Extract the attachments (fonts) from whichever file we're burning in subs from
-            if self.hardsub_all:
+            if self.burns_in_subs(file):
                 font_src, font_info = file.sub_src, file.sub_info
             else:
                 font_src, font_info = file.hardsub_src, file.hardsub_info
@@ -472,7 +477,7 @@ class Project:
                                          self.ui, convert_to_srt=convert_to_srt, sub_format=fmt)
 
             # Extract a sidecar for the ffmpeg hardsub filter (keep ASS/etc, convert Timed Text)
-            if self.hardsub_all:
+            if self.burns_in_subs(file):
                 if has_subs:
                     if file.sub_src.suffix.lower() != ".srt":
                         file.sub_enc = _extract_sub(file.sub_src, file.sub_info, file.sub_track, "sub", False)
@@ -488,7 +493,7 @@ class Project:
 
             # Mux-bound track: extract/convert only when needed; keep
             # SubRip-compatible text tracks directly from the source container.
-            if has_subs and not self.hardsub_all:
+            if has_subs and not self.burns_in_subs(file):
                 sub_track_info = file.sub_info.text_tracks[file.sub_track]
                 sub_fmt = (sub_track_info.format or "").lower()
                 sub_codec_id = (sub_track_info.codec_id or "").lower()
@@ -536,7 +541,7 @@ class Project:
                             out_path=out_path,
                             crf=crf,
                             profile=self.profile,
-                            hardsub_all=self.hardsub_all,
+                            hardsub=self.burns_in_subs(file),
                             fontsdir=self.fonts_dir.absolute(),
                             cropstring=self.cropstring,
                             scalestring=self.scalestring,
@@ -562,7 +567,7 @@ class Project:
     def finalize_file(self, file: MediaFile):
         self.ui.update_task("Mux", file.number, len(self.files))
         self.ui.update_status(f"Muxing {file.title}")
-        file.final = mux_mkv(file, self.outputdir, ui_manager=self.ui, hardsub_global=self.hardsub_all)
+        file.final = mux_mkv(file, self.outputdir, ui_manager=self.ui, hardsub=self.burns_in_subs(file))
         print(f"Marked {file.title} as finalized")
         self.save()
 

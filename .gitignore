@@ -10,6 +10,10 @@
 /cq_test_workspace/
 /test/
 
+# project configs
+/*.yaml
+!/example.yaml
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

@@ -71,6 +71,7 @@ def test_options_can_be_left_empty():
     ({"files": [FILE | {"aud_track": -1}]}, "aud_track has to be a whole number"),
     ({"files": [FILE | {"sub_track": True}]}, "sub_track has to be a whole number"),
     ({"project": {"hdr": "false"}}, "hdr has to be true or false"),
+    ({"files": [FILE | {"hardsub": "false"}]}, "entry 1: hardsub has to be true or false"),
     ({"project": {"cropstring": 414864020}}, "cropstring has to be text"), # an unquoted 1920:40:0:20
     ({"project": {"target_size": "THRESHHOLD"}}, "Unknown target_size 'THRESHHOLD'"),
 ])

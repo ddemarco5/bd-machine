@@ -19,11 +19,11 @@ def option(command, name):
     return command[command.index(name) + 1]
 
 
-def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, file=(), **settings):
+def encode(tools, profile=constants.UBP_X700, crf=20, hardsub=False, file=(), **settings):
     file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, source_hdr=False, resolution=(1920, 1080),
                                 interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(file))
     settings = dict(cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) | settings
-    out = commands.encode_video(file, Path("work"), profile, crf, hardsub_all, Path("fonts"), MagicMock(), **settings)
+    out = commands.encode_video(file, Path("work"), profile, crf, hardsub, Path("fonts"), MagicMock(), **settings)
     command = tools.commands[-1]
     assert command[-1] == str(out.absolute())
     return command
@@ -174,10 +174,10 @@ def test_no_filters_by_default(tools):
     assert "-vf" not in encode(tools)
 
 
-@pytest.mark.parametrize("hardsub_all, expected", [(True, "full.srt"), (False, "forced.ass")])
-def test_burns_in_the_right_subtitles(tools, hardsub_all, expected):
+@pytest.mark.parametrize("hardsub, expected", [(True, "full.srt"), (False, "forced.ass")])
+def test_burns_in_the_right_subtitles(tools, hardsub, expected):
     subs = {"sub_enc": Path("full.srt"), "hardsub_enc": Path("forced.ass")}
-    assert f"{expected}:fontsdir=" in option(encode(tools, hardsub_all=hardsub_all, file=subs), "-vf")
+    assert f"{expected}:fontsdir=" in option(encode(tools, hardsub=hardsub, file=subs), "-vf")
 
 
 def test_optional_settings(tools):
@@ -230,13 +230,13 @@ def test_extract_subtitles(tools, to_srt, format, codec, name):
 
 # --- mux_mkv ---------------------------------------------------------------
 
-def mux(tools, hardsub_global=False, **file):
+def mux(tools, hardsub=False, **file):
     file = SimpleNamespace(**dict(output_filename="01 - Pilot.mkv", vid_enc=Path("vid1.mkv"), aud_enc=Path("video.mkv"),
                                 sub_enc=Path("video.mkv"), hardsub_enc=None, aud_lang="ja", sub_lang="pt-BR",
                                 aud_offset=None, aud_start=None,
                                 get_vid_tracknum_absolute=lambda: 0, get_aud_tracknum_absolute=lambda: 1,
                                 get_sub_tracknum_absolute=lambda: 5) | file)
-    return commands.mux_mkv(file, Path("out"), MagicMock(), hardsub_global), tools.commands[-1]
+    return commands.mux_mkv(file, Path("out"), MagicMock(), hardsub), tools.commands[-1]
 
 
 def test_mux_sets_the_languages_on_the_chosen_tracks(tools):
@@ -246,14 +246,14 @@ def test_mux_sets_the_languages_on_the_chosen_tracks(tools):
     assert option(command, "--track-order") == "0:0,1:1,2:5"
 
 
-@pytest.mark.parametrize("hardsub_global, file, expected", [
+@pytest.mark.parametrize("hardsub, file, expected", [
     (False, {}, True),
     (False, {"hardsub_enc": Path("forced.ass")}, True), # forced lines burned in, the rest stay soft
     (True, {}, False),
     (False, {"sub_enc": None}, False),
 ])
-def test_mux_includes_soft_subtitles(tools, hardsub_global, file, expected):
-    _, command = mux(tools, hardsub_global, **file)
+def test_mux_includes_soft_subtitles(tools, hardsub, file, expected):
+    _, command = mux(tools, hardsub, **file)
     assert ("--subtitle-tracks" in command) == expected
 
 

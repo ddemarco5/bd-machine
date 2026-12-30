@@ -28,7 +28,10 @@ class MediaFile:
     """One video of the project, such as a movie or an episode, and everything that
     goes with it."""
 
-    def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=None, aud_track=0, aud_lang=None, sub_lang=None):
+    # Projects saved before this option existed don't have it
+    hardsub = None
+
+    def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, hardsub=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=None, aud_track=0, aud_lang=None, sub_lang=None):
         
         # General bookkeeping info
         self.name = name
@@ -40,6 +43,8 @@ class MediaFile:
         self.media_info = None
         # Keep HDR in the output? None leaves it to the project, see Project.keeps_hdr
         self.hdr = hdr
+        # Burn sub_track into the video? None leaves it to the project, see Project.burns_in_subs
+        self.hardsub = hardsub
         # Is the source HDR? Set by Project.scan_files
         self.source_hdr = False
         # Width and height of the source, set by Project.scan_files
@@ -103,8 +108,8 @@ class MediaFile:
         self.vid_enc = None
         self.aud_enc = None
         self.sub_enc = None
-        # Only populated when this file is locally hardsubbed
-        # (i.e. hardsub_src is set but the project is not in hardsub_all mode).
+        # Only populated when hardsub_src is burned in, instead of sub_track
+        # (see Project.burns_in_subs).
         self.hardsub_enc = None
         
         # Have we finished processing
