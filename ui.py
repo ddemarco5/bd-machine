@@ -1,7 +1,8 @@
 """
-Terminal UI Manager.
+Terminal UI. create_ui() picks between UIManager, a panel of progress bars below
+a scrolling log, and PlainUI, which only writes the log.
 
-Layout (top to bottom):
+Layout of the panel (top to bottom):
     [ scrollback region      ]   <- native terminal scroll (bottom-up)
     [ ─────────────────────── ]   <- separator
     [ Status:    <text>       ]
@@ -22,7 +23,70 @@ from blessed import Terminal
 
 import episode as ep
 
-class UIManager:
+
+def create_ui():
+    """The panel needs a terminal, so only write the log if we're going to a file or pipe."""
+    return UIManager() if sys.__stdout__.isatty() else PlainUI()
+
+
+class PlainUI:
+    """
+    Writes log lines and ignores progress. Also defines everything a UI has to
+    be able to do, for UIManager to build on.
+    """
+
+    def __init__(self):
+        # force_styling=None turns off all styling
+        self.term = Terminal(force_styling=None)
+        # Always write to the real stdout so we bypass any redirector.
+        self._out = sys.__stdout__
+        # Files and pipes default to the system's encoding, which can't write every filename
+        if hasattr(self._out, "reconfigure"):
+            self._out.reconfigure(encoding="utf-8", errors="replace")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def log(self, message: str):
+        self._write(self.term.strip_seqs(message).rstrip() + "\n")
+
+    def ask(self, question: str) -> str:
+        """Ask the user something, and return what they type."""
+        self.log(question)
+        # The log isn't on screen, so they'd have no idea that we're waiting for them
+        print(question, file=sys.__stderr__, flush=True)
+        return input()
+
+    def update_status(self, text: str):
+        pass
+
+    def update_ffmpeg_status(self, text: str):
+        pass
+
+    def update_episode(self, ep: ep.Episode, total: int = 0):
+        pass
+
+    def update_episode_progress(self, percent: float):
+        pass
+
+    def update_overall_progress(self, current: int, total: int):
+        pass
+
+    def append_history(self, percent_off: float):
+        pass
+
+    def set_history(self, values):
+        pass
+
+    def _write(self, s: str):
+        self._out.write(s)
+        self._out.flush()
+
+
+class UIManager(PlainUI):
     BOTTOM_ROWS = 5         # separator + status + episode bar + overall bar + history bar
     LABEL_W = 12            # fixed left-column width so bars line up
     BAR_CHAR = '█'
@@ -35,6 +99,7 @@ class UIManager:
     DIV_CHAR = '━'          # heavy horizontal box-drawing char
 
     def __init__(self):
+        super().__init__()
         self.term = Terminal()
         self._lock = threading.RLock()
         self._status = "Initializing..."
@@ -50,8 +115,6 @@ class UIManager:
         self._divider_cache = ("", 0)  # (rendered_string, width)
         self._resize_stop = threading.Event()
         self._resize_thread = None
-        # Always write to the real stdout so we bypass any redirector.
-        self._out = sys.__stdout__
 
     def __enter__(self):
         self.start()
@@ -135,12 +198,15 @@ class UIManager:
             self._draw_panel()
             self._park_cursor()
 
-    @staticmethod
-    def _visual_rows(line, w):
-        """How many rows `line` occupies after terminal autowrap at width `w`."""
-        if w <= 0 or not line:
+    def _visual_rows(self, line, w):
+        """The most rows `line` can occupy after terminal autowrap at width `w`."""
+        if w <= 1 or not line:
             return 1
-        return (len(line) + w - 1) // w
+        length = self.term.length(line)
+        if length != len(line):
+            # Wide characters can't be split, so may leave the last column of a row empty
+            w -= 1
+        return (length + w - 1) // w
 
     def _replay_scrollback(self):
         """Paint the last N lines of scrollback into the scroll region.
@@ -230,30 +296,33 @@ class UIManager:
         """`Status: <left text>          <ffmpeg stats right-justified>`"""
         left = self._label("Status:") + self._status
         if not self._ffmpeg:
-            return left[:w]
+            return left
         # Use visible length (term.length ignores ANSI styling codes).
         right_w = self.term.length(self._ffmpeg)
-        left = left[:max(0, w - right_w - 1)]
+        left = self.term.truncate(left, max(0, w - right_w - 1))
         return left + self.term.rjust(self._ffmpeg, w - self.term.length(left))
 
-    def _draw_panel(self):
-        w = self.term.width
-        sep = self.term.height - self.BOTTOM_ROWS   # 0-indexed separator row
+    def _panel_rows(self, w):
+        """The rows of the panel, none of them wider than `w`."""
         ov_suffix = f"  {self._ov_text}"
         # Budget per row: LABEL_W + `[` + bar_w + `] NNN%` + suffix <= w
         # `[` + `] NNN%` contributes 7 visible chars.
         fixed = self.LABEL_W + 7
         ov_bar_w = max(3, w - fixed - len(ov_suffix))
-        # Bar strings contain ANSI codes; widths above account for all
-        # visible characters so no byte-level truncation is needed.
         rows = [
-            (sep,     self._divider(w)),
-            (sep + 1, self._compose_status_row(w)),
-            (sep + 2, self._label(self._ep_text + ":") + self._bar(self._ep_pct, ov_bar_w)),
-            (sep + 3, self._label("Overall:") + self._bar(self._ov_pct, ov_bar_w) + ov_suffix),
-            (sep + 4, self._label("History:") + self._history_bar(ov_bar_w)),
+            self._divider(w),
+            self._compose_status_row(w),
+            self._label(self._ep_text + ":") + self._bar(self._ep_pct, ov_bar_w),
+            self._label("Overall:") + self._bar(self._ov_pct, ov_bar_w) + ov_suffix,
+            self._label("History:") + self._history_bar(ov_bar_w),
         ]
-        out = "".join(self.term.move_xy(0, r) + self.term.clear_eol + s for r, s in rows)
+        # A row that's too wide would wrap, and scroll or overwrite the others
+        return [self.term.truncate(row, w) for row in rows]
+
+    def _draw_panel(self):
+        sep = self.term.height - self.BOTTOM_ROWS   # 0-indexed separator row
+        out = "".join(self.term.move_xy(0, r) + self.term.clear_eol + s
+                      for r, s in enumerate(self._panel_rows(self.term.width), start=sep))
         self._write(out)
 
     def _refresh_panel(self):
@@ -268,7 +337,8 @@ class UIManager:
         with self._lock:
             self._scrollback.append(msg)
             if not self._running:
-                print(msg)
+                # Not print(), as that could be redirected right back to us
+                self._write(msg + "\n")
                 return
             # Scroll the region up first (\n at the bottom row of a DECSTBM
             # region scrolls), then paint the new line onto the now-blank
@@ -283,6 +353,10 @@ class UIManager:
                         + self.term.move_xy(0, bot)
                         + self.term.clear_eol
                         + self._style_log(msg))
+
+    def ask(self, question: str) -> str:
+        self.log(question)
+        return input()
 
     def update_status(self, text: str):
         """Set the free-form left-side status text."""
@@ -331,10 +405,5 @@ class UIManager:
             self._history.extend(values)
             self._refresh_panel()
 
-    # ---- internal -----------------------------------------------------
-
-    def _write(self, s: str):
-        self._out.write(s)
-        self._out.flush()
 
 

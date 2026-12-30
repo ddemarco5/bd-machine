@@ -39,7 +39,16 @@ def test_progress_updates_the_bar_instead_of_the_log():
     line = "frame=  175 fps= 37 q=25.0 size=2976KiB time=00:00:30.00 bitrate=3397.9kbits/s speed=1.53x"
     _, log, ui = run(f"print({line!r}, end='\\r')", episode_duration_ms=60_000)
     assert log == []
-    ui.update_episode_progress.assert_called_once_with(50.0)
+    assert [call.args[0] for call in ui.update_episode_progress.call_args_list] == [0.0, 50.0]
+
+
+def test_old_numbers_are_cleared():
+    stats = "print('time=00:00:30.00 speed=1.53x')"
+    _, _, ui = run(stats, episode_duration_ms=60_000)
+    assert ui.update_ffmpeg_status.call_args.args == ("",)
+    # Tools that don't report progress leave the bar alone, as muxing follows a finished encode
+    _, _, ui = run("print('muxing')")
+    ui.update_episode_progress.assert_not_called()
 
 
 def test_child_is_stopped_if_we_fail(monkeypatch):

@@ -370,10 +370,10 @@ class Project:
         elif proj_kbps >= 20000:
             print("We have so much overhead for bitrate here, it is likely more efficient to do a 2-pass encode instead.")
             if self.profile.video_codec == "hevc_nvenc":
-                self.two_pass = input("Use 2-pass encoding? [y/N] ").strip().lower() == "y"
+                self.two_pass = self.ui.ask("Use 2-pass encoding? [y/N] ").strip().lower() == "y"
                 print(f"2-pass encoding {'enabled' if self.two_pass else 'disabled'}")
                 return
-        input("press enter to confirm...")
+        self.ui.ask("press enter to confirm...")
 
     def extract_subs_and_fonts(self):
         for e in self.episodes:

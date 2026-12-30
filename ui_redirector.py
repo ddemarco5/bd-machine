@@ -83,6 +83,8 @@ class FFmpegOutputHandler:
         terminated (and killed if it doesn't exit promptly) before the
         exception propagates.
         """
+        if self.episode_duration_ms > 0:
+            self.ui.update_episode_progress(0.0)
         proc = subprocess.Popen(
             command,
             # ffmpeg reads single-key commands from an inherited stdin; a stray
@@ -121,6 +123,8 @@ class FFmpegOutputHandler:
                 proc.kill()
                 proc.wait()
             raise
+        finally:
+            self.ui.update_ffmpeg_status("")
 
     def _handle_line(self, line: str):
         if not line:

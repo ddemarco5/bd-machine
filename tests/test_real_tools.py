@@ -1,5 +1,6 @@
 """Whole projects run through the real ffmpeg and MKVToolNix, on generated clips."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ from pymediainfo import MediaInfo
 import constants
 import preflight
 from project_loader import build_project_from_yaml
-from ui import UIManager
+from ui import PlainUI
 
 REPO = Path(__file__).parent.parent
 SECONDS = 4
@@ -88,7 +89,7 @@ episodes:
   - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}"}}
   - {{ep_num: 3, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}
 """, encoding="utf-8")
-    proj = build_project_from_yaml("show.yaml", ui_manager=UIManager())
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
     proj.TARGET_SIZE = 2_500_000
     preflight.run_preflight(proj)
     proj.process_project(crf_hint=crf_hint)
@@ -114,7 +115,7 @@ episodes:
     assert MediaInfo.parse(third).audio_tracks[0].format == "AAC"
 
     # Loading it again has nothing left to do
-    assert build_project_from_yaml("show.yaml", ui_manager=UIManager()).project_state is proj.state.DONE
+    assert build_project_from_yaml("show.yaml", ui_manager=PlainUI()).project_state is proj.state.DONE
 
 
 def test_hdr_project_keeps_its_metadata(clips):
@@ -124,7 +125,7 @@ def test_hdr_project_keeps_its_metadata(clips):
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700, hdr: true}}
 episodes: [{{ep_num: 1, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
 """, encoding="utf-8")
-    proj = build_project_from_yaml("show.yaml", ui_manager=UIManager())
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
     proj.scan_episodes()
     proj.encode_vid(proj.episodes[0], 30.0)
     video = MediaInfo.parse(proj.episodes[0].vid_enc).video_tracks[0]
@@ -138,8 +139,11 @@ def test_preflight_rejects_an_unknown_encoder():
 
 def test_main_reports_errors_without_a_traceback():
     Path("bad.yaml").write_text("project: {work_dir: w, output_dir: o, fonts_dir: f, profile: UBP_X700, hdrr: true}", encoding="utf-8")
-    result = subprocess.run([sys.executable, REPO / "main.py", "bad.yaml"], capture_output=True, stdin=subprocess.DEVNULL)
+    # Without these Python uses the system's own encoding, which can't write everything we do
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    result = subprocess.run([sys.executable, REPO / "main.py", "bad.yaml"], capture_output=True, stdin=subprocess.DEVNULL, env=env)
     output = (result.stdout + result.stderr).decode("utf-8", "replace")
     assert result.returncode == 1
     assert "ERROR: bad.yaml: 'project' has unknown keys: ['hdrr']" in output
     assert "Traceback" not in output
+    assert "\x1b" not in output

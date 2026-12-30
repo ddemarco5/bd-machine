@@ -2,7 +2,7 @@ import sys
 from errors import PipelineError
 from preflight import run_preflight
 from project_loader import build_project_from_yaml
-from ui import UIManager
+from ui import create_ui
 from ui_redirector import PrintRedirector
 
 
@@ -17,7 +17,7 @@ if __name__ == "__main__":
         
 
     exit_code = 0
-    with UIManager() as ui:
+    with create_ui() as ui:
         # Start redirector immediately so ALL prints go to UI scrollback.
         redirector = PrintRedirector(ui)
         redirector.start()
