@@ -21,7 +21,7 @@ project:
   target_size: BD_SIZE
 
   # Keep HDR sources in HDR, or convert them to SDR. Defaults to what the profile supports.
-  # Dolby Vision profile 5 can only be converted
+  # Dolby Vision profile 5 can only be converted, and so can HLG if the player doesn't support it
   # hdr: false
 
   # Burn sub_track into the video, instead of adding it as a separate track (default: false)

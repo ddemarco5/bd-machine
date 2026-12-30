@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+import constants
+
 
 def _safe_filename(name: str) -> str:
     """Replace characters that Windows doesn't allow in filenames."""
@@ -122,6 +124,13 @@ class MediaFile:
     def title(self) -> str:
         """What to call this file in messages, "01 - Pilot" or just "Some Movie"."""
         return self.name if self.ep_num is None else f"{self.ep_num:02} - {self.name}"
+
+    @property
+    def hdr_format(self) -> str | None:
+        """Which of constants.HDR_FORMATS this will be if it's kept in HDR, or None for SDR sources."""
+        if not self.source_hdr:
+            return None
+        return constants.HLG if self.source_hlg else constants.HDR10
 
     @property
     def output_filename(self) -> str:

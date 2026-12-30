@@ -21,6 +21,12 @@ CRF_MAX = 51
 # Full-project encode passes to attempt per run before giving up on the size target
 MAX_PASSES = 10
 
+# The kinds of HDR video we can make. HDR10+ and Dolby Vision sources come out as HDR10, as
+# the encoders leave out what those add to it
+HDR10 = "HDR10"
+HLG = "HLG"
+HDR_FORMATS = (HDR10, HLG)
+
 
 @dataclass(frozen=True, kw_only=True)
 class PlayerProfile:
@@ -34,7 +40,9 @@ class PlayerProfile:
     video_level: str
     pixel_format: str
     resolution: tuple[int, int] # anything larger is scaled down to fit
-    hdr: bool # keep HDR sources in HDR, unless the project or file says otherwise
+    # What the player can show, out of HDR_FORMATS. HDR sources are kept in HDR if there are
+    # any, unless the project or file says otherwise
+    hdr_formats: tuple[str, ...]
     video_max_bitrate: str | None = None # required for hevc_nvenc, which uses it for 2-pass
 
     # audio info
@@ -54,8 +62,17 @@ class PlayerProfile:
     def __post_init__(self):
         if self.video_codec == "hevc_nvenc" and not self.video_max_bitrate:
             raise ValueError("hevc_nvenc profiles need a video_max_bitrate")
-        if self.hdr and not self.is_10_bit:
+        if self.hdr_formats and not self.is_10_bit:
             raise ValueError("HDR profiles need a 10-bit pixel_format")
+        if unknown := set(self.hdr_formats) - set(HDR_FORMATS):
+            raise ValueError(f"unknown hdr_formats: {', '.join(unknown)}")
+
+    def __setstate__(self, state):
+        # Projects saved before hdr_formats existed only have whether there's any
+        state = dict(state)
+        if "hdr" in state:
+            state["hdr_formats"] = (HDR10,) if state.pop("hdr") else ()
+        self.__dict__.update(state)
 
 
 # https://www.sony.com/electronics/support/res/manuals/4579/f2b13b14d596d6574a73a689b5d4b0dc/45796631M.pdf
@@ -64,7 +81,7 @@ BDP_S3700 = PlayerProfile(
     video_level="4.1",
     pixel_format="yuv420p",
     resolution=(1920,1080),
-    hdr=False,
+    hdr_formats=(),
 
     audio_codec="aac",
     audio_qual="10",
@@ -83,7 +100,7 @@ UBP_X700 = PlayerProfile(
     video_max_bitrate="160M", # HEVC L5.1 High tier max bitrate / CPB size
     pixel_format="yuv420p10le",
     resolution=(3840,2160),
-    hdr=True,
+    hdr_formats=(HDR10,), # and Dolby Vision, which we can't make
 
     audio_codec="aac",
     audio_qual="10",

@@ -1,3 +1,5 @@
+import pickle
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,9 @@ import project as project_module
 from conftest import audio, media_info, text
 from errors import PipelineError
 from project import Project
+
+
+HLG_PLAYER = replace(constants.UBP_X700, hdr_formats=("HDR10", "HLG"))
 
 
 def scanned(proj):
@@ -131,7 +136,7 @@ def test_video_flags(make_project, media):
 ])
 def test_hdr_is_detected_from_the_source(make_project, media, hdr_format, transfer, hdr, hlg):
     media["video.mkv"] = media_info(hdr_format=hdr_format, transfer_characteristics=transfer)
-    file = scanned(make_project())
+    file = scanned(make_project(profile=HLG_PLAYER))
     assert (file.source_hdr, file.source_hlg) == (hdr, hlg)
 
 
@@ -156,6 +161,38 @@ def test_dolby_vision_is_fine_on_files_that_become_sdr(make_project, media):
     with pytest.raises(PipelineError) as error:
         proj.scan_files()
     assert "b.mkv" in str(error.value) and "a.mkv" not in str(error.value)
+
+
+@pytest.mark.parametrize("profile, transfer, hdr, error", [
+    (constants.UBP_X700, "PQ", None, None),
+    (constants.UBP_X700, "HLG", None, "this is HLG, but the player only supports HDR10"),
+    (constants.UBP_X700, "HLG / BT.2020 (10-bit)", True, "this is HLG, but the player only supports HDR10"),
+    (constants.UBP_X700, "HLG", False, None), # becomes SDR
+    (HLG_PLAYER, "HLG", None, None),
+    (HLG_PLAYER, "PQ", None, None),
+    (constants.BDP_S3700, "PQ", True, "this is HDR10, but the player only supports SDR"),
+    (constants.BDP_S3700, "PQ", None, None),
+    (constants.BDP_S3700, "BT.709", True, None), # has no HDR to keep
+])
+def test_only_hdr_that_the_player_supports_is_kept(make_project, media, profile, transfer, hdr, error):
+    media["bad.mkv"] = media_info(transfer_characteristics=transfer)
+    proj = make_project({"vid_src": "bad.mkv", "hdr": hdr}, {"vid_src": "sdr.mkv"}, profile=profile)
+    if error is None:
+        proj.scan_files()
+        return
+    with pytest.raises(PipelineError, match=f"bad.mkv: {error}") as raised:
+        proj.scan_files()
+    assert "sdr.mkv" not in str(raised.value) and "'hdr: false'" in str(raised.value)
+
+
+@pytest.mark.parametrize("profile", ["UBP_X700", "BDP_S3700"])
+def test_profiles_saved_without_hdr_formats(profile):
+    profile = getattr(constants, profile)
+    old = object.__new__(constants.PlayerProfile)
+    state = vars(profile) | {"hdr": bool(profile.hdr_formats)}
+    del state["hdr_formats"]
+    vars(old).update(state)
+    assert pickle.loads(pickle.dumps(old)) == pickle.loads(pickle.dumps(profile)) == profile
 
 
 @pytest.mark.parametrize("file, project, profile, expected", [

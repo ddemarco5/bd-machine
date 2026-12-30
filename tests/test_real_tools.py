@@ -369,7 +369,8 @@ def test_hdr_without_a_format(clips, image_subs, source_params, transfer, white,
     assert MediaInfo.parse(source).video_tracks[0].hdr_format is None
     for hdr, expected, level in ((True, transfer, white), (False, "BT.709", 940)):
         Path("show.pkl").unlink(missing_ok=True)
-        video = burn_into_hdr(clips, clips / subs, source, hdr=hdr)
+        profile = replace(constants.UBP_X700, hdr_formats=constants.HDR_FORMATS)
+        video = burn_into_hdr(clips, clips / subs, source, hdr=hdr, profile=profile)
         assert MediaInfo.parse(video).video_tracks[0].transfer_characteristics == expected
         assert brightest(video, 1.5) == pytest.approx(level, abs=25)
 

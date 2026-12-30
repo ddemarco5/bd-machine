@@ -25,7 +25,7 @@ def run_preflight(project) -> None:
     if project.project_state is project.state.DONE:
         return
     problems = (_check_tools(project.profile, project.ui) + _check_files(project.files) + _check_outputs(project)
-                + _check_workspace(project) + _check_hdr(project) + _check_languages(project.files))
+                + _check_workspace(project) + _check_languages(project.files))
     if problems:
         raise PipelineError("\n".join(["Can't start the project:", *(f"  - {p}" for p in problems)]))
     print("Preflight checks passed")
@@ -57,13 +57,6 @@ def _check_encoder(codec, ui) -> list:
     for line in result.stdout.splitlines():
         ui.log_tool(line)
     return [f"ffmpeg can't encode with {codec} on this machine, its output is in the log above"]
-
-
-def _check_hdr(project) -> list:
-    files = [file.title for file in project.files if project.keeps_hdr(file)]
-    if project.profile.is_10_bit or not files:
-        return []
-    return [f"HDR needs 10-bit video, which the profile doesn't use. Remove 'hdr: true' for: {', '.join(files)}"]
 
 
 def _check_languages(files) -> list:

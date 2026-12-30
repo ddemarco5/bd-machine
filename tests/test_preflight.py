@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import constants
 import preflight
 from errors import PipelineError
 
@@ -78,14 +77,6 @@ def test_sources_are_never_replaced(machine, make_project):
         preflight.run_preflight(proj)
     proj.files[1].name = "Alien 1979"
     Path("out/Alien 1979.mkv").touch() # from an earlier pass
-    preflight.run_preflight(proj)
-
-
-def test_hdr_needs_a_10_bit_profile(machine, make_project):
-    proj = make_project({"name": "One", "hdr": True}, {"name": "Two"}, profile=constants.BDP_S3700)
-    with pytest.raises(PipelineError, match="HDR needs 10-bit video.* for: 01 - One$"):
-        preflight.run_preflight(proj)
-    proj.files[0].hdr = None
     preflight.run_preflight(proj)
 
 

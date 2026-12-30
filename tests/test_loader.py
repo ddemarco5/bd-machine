@@ -123,7 +123,7 @@ def test_example_is_valid():
     assert len(build_project_from_yaml(example).files) == 2
 
 
-@pytest.mark.parametrize("change", [{"video_max_bitrate": None}, {"pixel_format": "yuv420p"}])
+@pytest.mark.parametrize("change", [{"video_max_bitrate": None}, {"pixel_format": "yuv420p"}, {"hdr_formats": ("HDR11",)}])
 def test_impossible_profiles_are_rejected(change):
     with pytest.raises(ValueError):
         constants.PlayerProfile(**vars(constants.UBP_X700) | change)

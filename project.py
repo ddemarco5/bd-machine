@@ -147,7 +147,7 @@ class Project:
     def keeps_hdr(self, file: MediaFile) -> bool:
         """Should `file` stay HDR, if its source is? The file's own setting goes first,
         then the project's, then the profile's."""
-        return next(hdr for hdr in (file.hdr, self.hdr, self.profile.hdr) if hdr is not None)
+        return next(hdr for hdr in (file.hdr, self.hdr, bool(self.profile.hdr_formats)) if hdr is not None)
 
     def burns_in_subs(self, file: MediaFile) -> bool:
         """Should `file` get its sub_track burned in, instead of included as a track? The
@@ -406,15 +406,7 @@ class Project:
         self._set_languages()
         self._find_audio_offsets()
 
-        # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on
-        profile_5 = [str(file.vid_src) for file in self.files if self.keeps_hdr(file)
-                     and re.match(r"dv\w+\.05", file.media_info.video_tracks[0].hdr_format_profile or "")]
-        if profile_5:
-            # TODO: convert these to HDR10 instead of refusing them
-            raise PipelineError(
-                "These files are Dolby Vision profile 5, which would come out with the wrong colors in HDR. "
-                "Set 'hdr: false' on them to convert them to SDR, or use a different source:\n  "
-                + "\n  ".join(profile_5))
+        self._check_hdr_formats()
         
         # Go through and accumulate the duration
         self.total_duration = 0
@@ -534,6 +526,24 @@ class Project:
         self.save()
             
         
+    def _check_hdr_formats(self):
+        """Stop if any file would be kept in a kind of HDR that the player can't show."""
+        problems = []
+        for file in self.files:
+            if not file.source_hdr or not self.keeps_hdr(file):
+                continue
+            # This has its own colors and no HDR10 picture to fall back on
+            if re.match(r"dv\w+\.05", file.media_info.video_tracks[0].hdr_format_profile or ""):
+                problems.append(f"{file.vid_src}: Dolby Vision profile 5 would come out with the wrong colors")
+            elif file.hdr_format not in self.profile.hdr_formats:
+                supported = " and ".join(self.profile.hdr_formats) or "SDR"
+                problems.append(f"{file.vid_src}: this is {file.hdr_format}, but the player only supports {supported}")
+        if problems:
+            # TODO: convert these to HDR10 instead of refusing them
+            raise PipelineError("\n".join([
+                "Can't keep these files in HDR. Set 'hdr: false' on them to convert them to SDR, or use a different source:",
+                *(f"  - {p}" for p in problems)]))
+
     def _run_encode(self, file: MediaFile, crf, out_path, **clip) -> Path:
         """Encode a file's video with the project's settings.
 
