@@ -125,7 +125,7 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
     # TODO: for dolby vision this will need to be changed to ts or mp4 (depending on audio)
     outfile = out_path / ("vid" + str(file.number) + ".mkv")
     use_nvenc = profile.video_codec == "hevc_nvenc"
-    tonemap = file.hdr and not keephdr
+    tonemap = file.source_hdr and not keephdr
 
     # build the level-setting string based on the encoder chosen
     if profile.video_codec == "libx264" or \
@@ -224,7 +224,7 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
                     f"format={profile.pixel_format}"]
         # The encoder would write these to our SDR file. libplacebo reads them, so this goes last
         filters += [f"sidedata=mode=delete:type={type}" for type in HDR_SIDE_DATA]
-    elif file.hdr:
+    elif file.source_hdr:
         print("HDR source detected and our target video will also be hdr")
 
     filter_args = ["-vf", ",".join(filters)] if filters else []

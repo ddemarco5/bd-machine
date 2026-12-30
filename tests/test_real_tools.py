@@ -86,7 +86,7 @@ def test_whole_project(clips, profile, crf_hint):
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: {profile}}}
 files:
   - {{ep_num: 1, vid_src: "{(clips / 'sdr.mkv').as_posix()}", name: "Who: What?", hardsub_track: 1}}
-  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}", source: 2, name: Second}}
+  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}", source: 2, name: Second, hdr: false}}
   - {{vid_src: "{(clips / 'hdr.mkv').as_posix()}", name: Some Movie}}
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
@@ -111,8 +111,10 @@ files:
     assert info.audio_tracks[0].format == "AC-3"
     assert info.text_tracks == []
 
-    # The player can't take FLAC
-    assert MediaInfo.parse(third).audio_tracks[0].format == "AAC"
+    # The player can't take FLAC, and its profile decides on the HDR
+    info = MediaInfo.parse(third)
+    assert info.audio_tracks[0].format == "AAC"
+    assert info.video_tracks[0].transfer_characteristics == ("PQ" if profile == "UBP_X700" else "BT.709")
 
     # Loading it again has nothing left to do
     assert build_project_from_yaml("show.yaml", ui_manager=PlainUI()).project_state is proj.state.DONE
@@ -142,7 +144,7 @@ def test_hdr_project_keeps_its_metadata(clips):
     if not works("-c:v", "hevc_nvenc"):
         pytest.skip("can't encode with hevc_nvenc here")
     Path("show.yaml").write_text(f"""
-project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700, hdr: true}}
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700}}
 files: [{{name: Movie, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())

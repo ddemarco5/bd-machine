@@ -45,8 +45,14 @@ def test_sources_are_counted_from_1_and_optional():
     assert len(proj.sources) == 3
 
 
+def test_hdr_is_left_to_the_profile_unless_set():
+    proj = load(files=[FILE, FILE | {"name": "SDR", "hdr": False}])
+    assert proj.hdr is None
+    assert [file.hdr for file in proj.files] == [None, False]
+
+
 def test_options_can_be_left_empty():
-    proj = load({"cropstring": None}, [FILE | {"ep_num": None, "aud_src": None, "hardsub_src": None, "hardsub_track": None}])
+    proj = load({"cropstring": None, "hdr": None}, [FILE | {"ep_num": None, "aud_src": None, "hardsub_src": None, "hardsub_track": None}])
     assert proj.cropstring is None
     assert (proj.files[0].hardsub_src, proj.files[0].hardsub_track) == (None, None)
 
@@ -73,6 +79,7 @@ def test_options_can_be_left_empty():
     ({"files": [FILE | {"sub_track": True}]}, "sub_track has to be a whole number"),
     ({"files": [FILE | {"vid_src": 24}]}, "vid_src has to be text"),
     ({"project": {"hdr": "false"}}, "hdr has to be true or false"),
+    ({"files": [FILE | {"hdr": "false"}]}, "hdr has to be true or false"),
     ({"project": {"cropstring": 414864020}}, "cropstring has to be text"), # an unquoted 1920:40:0:20
     ({"project": {"target_size": 25_000_000_000}}, "Unknown target_size 25000000000, expected one of: BD_SIZE, BD_DL_SIZE"),
     ({"project": {"target_size": "THRESHHOLD"}}, "Unknown target_size 'THRESHHOLD'"),
@@ -107,7 +114,7 @@ def test_example_is_valid():
     assert len(build_project_from_yaml(example).files) == 2
 
 
-@pytest.mark.parametrize("change", [{"video_max_bitrate": None}, {"audio_codec": ...}])
+@pytest.mark.parametrize("change", [{"video_max_bitrate": None}, {"audio_codec": ...}, {"hdr": ...}])
 def test_incomplete_profiles_are_rejected(change):
     fields = vars(constants.UBP_X700) | change
     with pytest.raises((TypeError, ValueError)):

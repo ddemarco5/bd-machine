@@ -51,7 +51,7 @@ class Project:
         # Project options
         self.hardsub_all = False
         self.encode_aud = False
-        self.hdr = False
+        self.hdr = None # None leaves it to the profile, see keeps_hdr
         self.fonts_dir = False
         self.cropstring = None
         self.scalestring = None
@@ -136,6 +136,11 @@ class Project:
         if Path(fontdir) == self.workdir:
             raise PipelineError("Fonts directory and workspace directory cannot be identical")
         self.fonts_dir = self._ensure_dir(fontdir, "fonts")
+
+    def keeps_hdr(self, file: MediaFile) -> bool:
+        """Should `file` stay HDR, if its source is? The file's own setting goes first,
+        then the project's, then the profile's."""
+        return next(hdr for hdr in (file.hdr, self.hdr, self.profile.hdr) if hdr is not None)
 
     # The money, we'll bisect our crf taking into account the percentage from various sources  
     def calc_target_crf(self):
@@ -320,7 +325,7 @@ class Project:
             video_info = file.media_info.video_tracks[0]
             if video_info.hdr_format is not None:
                 print("Detected an HDR file")
-                file.hdr = True
+                file.source_hdr = True
             if video_info.scan_type and (video_info.scan_type == "Interlaced"):
                 print("This video source is interlaced, adding tag")
                 file.interlaced = True
@@ -332,16 +337,15 @@ class Project:
         print("Scanned all files")
         self._check_track_numbers()
 
-        if self.hdr:
-            # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on
-            profile_5 = [str(file.vid_src) for file in self.files
-                         if re.match(r"dv\w+\.05", file.media_info.video_tracks[0].hdr_format_profile or "")]
-            if profile_5:
-                # TODO: convert these to HDR10 instead of refusing them
-                raise PipelineError(
-                    "These files are Dolby Vision profile 5, which would come out with the wrong colors in an HDR "
-                    "project. Remove 'hdr: true' to convert them to SDR, or use a different source:\n  "
-                    + "\n  ".join(profile_5))
+        # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on
+        profile_5 = [str(file.vid_src) for file in self.files if self.keeps_hdr(file)
+                     and re.match(r"dv\w+\.05", file.media_info.video_tracks[0].hdr_format_profile or "")]
+        if profile_5:
+            # TODO: convert these to HDR10 instead of refusing them
+            raise PipelineError(
+                "These files are Dolby Vision profile 5, which would come out with the wrong colors in HDR. "
+                "Set 'hdr: false' on them to convert them to SDR, or use a different source:\n  "
+                + "\n  ".join(profile_5))
         
         # Go through and accumulate the duration
         self.total_duration = 0
@@ -474,7 +478,7 @@ class Project:
                             cropstring=self.cropstring,
                             scalestring=self.scalestring,
                             videotune=self.videotune,
-                            keephdr=self.hdr,
+                            keephdr=self.keeps_hdr(file),
                             two_pass=self.two_pass,
                             ui_manager=self.ui,
                             **clip)

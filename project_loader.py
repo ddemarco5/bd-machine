@@ -7,7 +7,7 @@ Schema (see example.yaml):
       output_dir: <path>       # required
       fonts_dir: <path>        # required
       profile: <str>           # required, name of a PlayerProfile in `constants` (e.g. "UBP_X700")
-      hdr: <bool>              # optional, default False
+      hdr: <bool>              # optional, defaults to the profile's
       hardsub: <bool>          # optional, default False
       encode_aud: <bool>       # optional
       target_size: <str>       # optional, name of a *_SIZE in `constants` (e.g. "BD_SIZE", "BD_DL_SIZE")
@@ -20,6 +20,7 @@ Schema (see example.yaml):
         name: <str>            # required
         ep_num: <int>          # optional, for episodes of a show
         source: <int>          # optional, counted from 1, default 1
+        hdr: <bool>            # optional, defaults to the project's
         aud_track: <int>       # optional, default 0
         sub_track: <int>       # optional, default 0
         aud_src: <path>        # optional
@@ -97,7 +98,7 @@ def _optional(convert):
 # the YAML keep the Project's current value.
 OPTIONAL_SETTINGS = {
     "target_size": ("TARGET_SIZE", _choice(TARGET_SIZES)),
-    "hdr": ("hdr", _bool),
+    "hdr": ("hdr", _optional(_bool)),
     "hardsub": ("hardsub_all", _bool),
     "encode_aud": ("encode_aud", _bool),
     "cropstring": ("cropstring", _optional(_text)),
@@ -113,6 +114,7 @@ FILE_SETTINGS = {
     "name": _name,
     "ep_num": _optional(_number),
     "source": _source,
+    "hdr": _optional(_bool),
     "aud_src": _optional(_text),
     "sub_src": _optional(_text),
     "hardsub_src": _optional(_text),

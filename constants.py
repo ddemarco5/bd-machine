@@ -34,6 +34,7 @@ class PlayerProfile:
     video_level: str
     pixel_format: str
     resolution: tuple[int, int]
+    hdr: bool # keep HDR sources in HDR, unless the project or file says otherwise
     video_max_bitrate: str | None = None # required for hevc_nvenc, which uses it for 2-pass
 
     # audio info
@@ -57,6 +58,7 @@ BDP_S3700 = PlayerProfile(
     video_level="4.1",
     pixel_format="yuv420p",
     resolution=(1920,1080),
+    hdr=False,
 
     audio_codec="aac",
     audio_qual="10",
@@ -75,6 +77,7 @@ UBP_X700 = PlayerProfile(
     video_max_bitrate="160M", # HEVC L5.1 High tier max bitrate / CPB size
     pixel_format="yuv420p10le",
     resolution=(3840,2160),
+    hdr=True,
 
     audio_codec="aac",
     audio_qual="10",

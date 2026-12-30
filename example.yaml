@@ -24,8 +24,8 @@ project:
   fonts_dir: fonts
 
   # The player to encode for, which picks the codecs and quality limits (see constants.py)
-  #   UBP_X700:  4K blu-ray player, 10-bit HEVC (needs an NVIDIA GPU)
-  #   BDP_S3700: 1080p blu-ray player, 8-bit H.264. Doesn't downscale by itself, so
+  #   UBP_X700:  4K HDR blu-ray player, 10-bit HEVC (needs an NVIDIA GPU)
+  #   BDP_S3700: 1080p SDR blu-ray player, 8-bit H.264. Doesn't downscale by itself, so
   #              set scalestring for 4K sources
   profile: UBP_X700
 
@@ -38,9 +38,10 @@ project:
 
   # true:  keep HDR sources in HDR. Needs a 10-bit profile, and Dolby Vision profile 5
   #        sources aren't supported
-  # false: convert HDR sources to SDR (default)
+  # false: convert HDR sources to SDR
+  # Defaults to what suits the profile: true for UBP_X700, false for BDP_S3700.
   # SDR sources stay SDR either way
-  hdr: true
+  # hdr: false
 
   # true:  burn each file's sub_track into the video, leaving no subtitle track in
   #        the output. The hardsub_src and hardsub_track file options are ignored
@@ -86,6 +87,10 @@ files:
     # encoded to estimate the quality that fills the disc. Give files that look very
     # different their own number, the rest can leave this out
     # source: 1
+
+    # Same as the project's `hdr`, but for just this file. Defaults to the project's. HDR
+    # and SDR compress differently, so when mixing them give each its own `source` number
+    # hdr: false
 
     # File to take the audio from. Defaults to vid_src
     # aud_src: "/audio/path.mka"

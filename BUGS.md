@@ -50,8 +50,9 @@ encodes.
 ### 3. Burned in subtitles are far too bright in HDR projects
 
 White text is drawn at the top of the PQ range, which is about 10,000 nits (measured a 10-bit
-luma of 939, where 940 is the maximum). Affects `hdr: true` with either `hardsub: true` or the
-`hardsub_*` file options, when the source is HDR. `example.yaml` uses this combination.
+luma of 939, where 940 is the maximum). Affects HDR sources that are kept in HDR, which is the
+default for `UBP_X700`, with either `hardsub: true` or the `hardsub_*` file options.
+`example.yaml` uses this combination.
 
 **Where:** the `subtitles` filter in `encode_video`, `commands.py`
 
@@ -59,10 +60,11 @@ luma of 939, where 940 is the maximum). Affects `hdr: true` with either `hardsub
 
 ### 4. `hdr: true` is accepted for 8-bit profiles
 
-With `BDP_S3700` an HDR source is encoded to 8-bit H.264 without being converted to SDR, which
-a 1080p SDR player can't show correctly.
+`BDP_S3700` converts HDR to SDR by default, but setting `hdr: true` on the project or a file
+overrides that. An HDR source is then encoded to 8-bit H.264 without being converted to SDR,
+which a 1080p SDR player can't show correctly.
 
-**Where:** nothing checks `hdr` against the profile's `pixel_format`
+**Where:** nothing checks `Project.keeps_hdr` against the profile's `pixel_format`
 
 **Suggested fix:** refuse the combination at startup.
 

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import constants
 import project as project_module
 from conftest import audio, media_info, text
 from errors import PipelineError
@@ -78,7 +79,7 @@ def test_track_ids_are_positions_in_the_file(make_project, media, streamorder, e
 def test_video_flags(make_project, media):
     media["video.mkv"] = media_info(hdr_format="Dolby Vision", scan_type="Interlaced", framerate_num="24000", framerate_den="1001")
     file = scanned(make_project())
-    assert file.hdr and file.interlaced and file.framerate == "24000/1001"
+    assert file.source_hdr and file.interlaced and file.framerate == "24000/1001"
 
 
 def dolby_vision(profile):
@@ -96,10 +97,35 @@ def test_dolby_vision_without_hdr10_cannot_stay_hdr(make_project, media):
     assert "b.mkv" not in str(error.value)
 
 
+def test_dolby_vision_is_fine_on_files_that_become_sdr(make_project, media):
+    media["a.mkv"] = media["b.mkv"] = dolby_vision("dvhe.05")
+    proj = make_project({"vid_src": "a.mkv", "hdr": False}, {"vid_src": "b.mkv"}) # UBP_X700 keeps HDR
+    with pytest.raises(PipelineError) as error:
+        proj.scan_files()
+    assert "b.mkv" in str(error.value) and "a.mkv" not in str(error.value)
+
+
+@pytest.mark.parametrize("file, project, profile, expected", [
+    (None, None, "UBP_X700", True),
+    (None, None, "BDP_S3700", False),
+    (None, False, "UBP_X700", False),
+    (None, True, "BDP_S3700", True),
+    (True, False, "UBP_X700", True),
+    (False, True, "UBP_X700", False),
+    (False, None, "UBP_X700", False),
+])
+def test_hdr_uses_the_most_specific_setting(make_project, media, tools, file, project, profile, expected):
+    media["video.mkv"] = media_info(hdr_format="SMPTE ST 2086")
+    proj = make_project({"hdr": file}, hdr=project, profile=getattr(constants, profile))
+    proj.encode_vid(scanned(proj), 20)
+    [command] = tools.named("ffmpeg")
+    assert any("libplacebo" in arg for arg in command) != expected
+
+
 @pytest.mark.parametrize("profile, hdr", [("dvhe.05", False), ("dvhe.08 / ", True), (None, True)])
 def test_other_hdr_sources_are_accepted(make_project, media, profile, hdr):
     media["video.mkv"] = dolby_vision(profile)
-    assert scanned(make_project(hdr=hdr)).hdr
+    assert scanned(make_project(hdr=hdr)).source_hdr
 
 
 # --- audio -----------------------------------------------------------------

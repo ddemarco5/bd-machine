@@ -20,7 +20,7 @@ def option(command, name):
 
 
 def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, file=(), **settings):
-    file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, hdr=False,
+    file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, source_hdr=False,
                                 interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(file))
     settings = dict(cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) | settings
     out = commands.encode_video(file, Path("work"), profile, crf, hardsub_all, Path("fonts"), MagicMock(), **settings)
@@ -140,20 +140,20 @@ def test_software_encoders_use_crf(tools, profile):
 
 @pytest.mark.parametrize("profile", [constants.UBP_X700, X265])
 def test_tonemapping_has_a_vulkan_device(tools, profile):
-    command = encode(tools, profile, file={"hdr": True})
+    command = encode(tools, profile, file={"source_hdr": True})
     assert "libplacebo=" in option(command, "-vf")
     assert command.index("-init_hw_device") < command.index("-i")
 
 
 def test_hdr_metadata_is_removed_once_tonemapping_has_used_it(tools):
-    names = [f.split(":")[0] for f in option(encode(tools, file={"hdr": True}), "-vf").split(",")]
+    names = [f.split(":")[0] for f in option(encode(tools, file={"source_hdr": True}), "-vf").split(",")]
     removals = [i for i, name in enumerate(names) if name == "sidedata=mode=delete"]
     assert len(removals) == len(commands.HDR_SIDE_DATA)
     assert min(removals) > names.index("libplacebo=tonemapping=auto")
 
 
 def test_keeping_hdr_does_not_tonemap(tools):
-    command = encode(tools, file={"hdr": True}, keephdr=True)
+    command = encode(tools, file={"source_hdr": True}, keephdr=True)
     assert "-vf" not in command
     assert "-init_hw_device" not in command
     assert option(command, "-strict") == "unofficial"

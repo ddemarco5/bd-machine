@@ -19,7 +19,7 @@ class MediaFile:
     """One video of the project, such as a movie or an episode, and everything that
     goes with it."""
 
-    def __init__(self, vid_src, name, ep_num=None, source=0, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
+    def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
         
         # General bookkeeping info
         self.name = name
@@ -29,7 +29,10 @@ class MediaFile:
         # every file has one, so our intermediate files are named after it
         self.number = None
         self.media_info = None
-        self.hdr = False
+        # Keep HDR in the output? None leaves it to the project, see Project.keeps_hdr
+        self.hdr = hdr
+        # Is the source HDR? Set by Project.scan_files
+        self.source_hdr = False
         
         # Is this source interlaced? If so, we need to record that as well as its fps
         self.interlaced = False
