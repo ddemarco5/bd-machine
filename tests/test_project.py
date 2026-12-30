@@ -219,19 +219,6 @@ def test_per_file_hardsub_keeps_the_soft_track(make_project, media):
     assert file.sub_enc == Path("video.mkv")
 
 
-@pytest.mark.parametrize("settings, options, expected", [
-    ({}, {"hardsub_track": 0}, ["hardsub_enc"]),
-    ({"hardsub_all": True}, {}, ["sub_enc"]),
-    ({"hdr": False}, {"hardsub_track": 0}, []),
-])
-def test_burned_in_subtitles_are_dimmed_in_hdr(make_project, media, tools, settings, options, expected):
-    media["video.mkv"] = media_info(text_tracks=[text("ASS", "S_TEXT/ASS")], hdr_format="SMPTE ST 2086")
-    run = tools.run
-    tools.run = lambda command: Path(command[-1]).write_text("[Events]") and run(command)
-    file = extracted(make_project(options, **settings))
-    assert [name for name in ("sub_enc", "hardsub_enc") if getattr(file, name) == Path("work/hdrsub1.ass")] == expected
-
-
 def test_fonts_come_from_the_file_being_burned_in(make_project, media, tools):
     media["video.mkv"] = media_info(text_tracks=[text()], attachments="wrong.ttf")
     media["forced.mkv"] = media_info(text_tracks=[text("ASS", "S_TEXT/ASS")], attachments="a.ttf / b.ttf")
@@ -377,7 +364,7 @@ def test_two_movies(make_project, media, tools):
 
 # --- cleaning up -----------------------------------------------------------
 
-OURS = ["vid1.mkv", "vid12.mkv", "aud1.dts", "sub1.srt", "hsub1.mks", "hdrsub1.ass", "subsrc1.mks", "hardsubsrc1.mks", "start1.mka"]
+OURS = ["vid1.mkv", "vid12.mkv", "aud1.dts", "sub1.srt", "hsub1.mks", "subsrc1.mks", "hardsubsrc1.mks", "start1.mka"]
 THEIRS = ["movie.mkv", "vid1.mkv.bak", "my sub1.srt", "video.mkv"]
 
 

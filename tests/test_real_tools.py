@@ -316,22 +316,77 @@ files: [{name: Movie, vid_src: late.mkv, aud_lang: en}]
     assert output.delay_relative_to_video == pytest.approx(480, abs=25) # AAC starts slightly early
 
 
-@pytest.mark.parametrize("subs", ["forced.ass", "full.srt"])
-def test_burned_in_white_is_200_nits_in_hdr(clips, subs):
-    if not works("-c:v", "hevc_nvenc"):
-        pytest.skip("can't encode with hevc_nvenc here")
+def burn_into_hdr(clips, subs, **settings):
+    """Encode a black HDR video with `subs` burned in."""
+    if not works("-c:v", "hevc_nvenc") or not works("-init_hw_device", "vulkan=vk0"):
+        pytest.skip("needs hevc_nvenc and vulkan")
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700}}
-files: [{{name: Movie, vid_src: "{(clips / 'black_hdr.mkv').as_posix()}", hardsub_src: "{(clips / subs).as_posix()}"}}]
+files: [{{name: Movie, vid_src: "{(clips / 'black_hdr.mkv').as_posix()}", hardsub_src: "{subs.as_posix()}"}}]
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    for name, value in settings.items():
+        setattr(proj, name, value)
     proj.scan_files()
     proj.extract_subs_and_fonts()
     proj.encode_vid(proj.files[0], 10.0)
-    stats = ffmpeg("-ss", 2, "-i", proj.files[0].vid_enc, "-frames:v", 1, "-vf", "signalstats,metadata=print:file=-", "-f", "null", "-")
-    brightest = int(re.search(rb"YMAX=(\d+)", stats)[1])
-    # In 10-bit PQ 64 is black, 940 is 10,000 nits and 573 is 203 nits
-    assert brightest == pytest.approx(573, abs=25)
+    return proj.files[0].vid_enc
+
+
+def brightest(video, time, crop="iw:ih"):
+    """The highest 10-bit value of a frame. In PQ 64 is black, 940 is 10,000 nits and 573 is 203 nits."""
+    stats = ffmpeg("-ss", time, "-i", video, "-frames:v", 1, "-vf", f"crop={crop},signalstats,metadata=print:file=-", "-f", "null", "-")
+    return int(re.search(rb"YMAX=(\d+)", stats)[1])
+
+
+@pytest.mark.parametrize("subs, end", [("forced.ass", 4), ("full.srt", 3), ("images/subs.sup", 2)])
+@pytest.mark.parametrize("scalestring", [None, "1280:-2"])
+def test_burned_in_white_is_200_nits_in_hdr(clips, image_subs, subs, end, scalestring):
+    video = burn_into_hdr(clips, clips / subs, scalestring=scalestring)
+    assert brightest(video, 1.5) == pytest.approx(573, abs=25)
+    if end < SECONDS:
+        assert brightest(video, end - 0.1) > 500 and brightest(video, end + 0.1) < 80
+    info, source = (MediaInfo.parse(path).video_tracks[0] for path in (video, clips / "black_hdr.mkv"))
+    for name in ("frame_count", "frame_rate", "bit_depth", "matrix_coefficients", "transfer_characteristics",
+                  "mastering_display_luminance", "maximum_content_light_level"):
+        assert getattr(info, name) == getattr(source, name), name
+
+
+# ffmpeg treats the colors differently for each of these, which shouldn't affect HDR
+@pytest.mark.parametrize("matrix", ["", "YCbCr Matrix: TV.601", "YCbCr Matrix: TV.709"])
+def test_burned_in_colors_and_transparency_in_hdr(clips, matrix):
+    boxes = "".join(f"Dialogue: 0,0:00:00.00,0:00:04.00,Default,,0,0,0,,{{\\an7\\bord0\\pos({x},100)\\1c&H{color}&\\1a&H{alpha}&\\p1}}"
+                    "m 0 0 l 100 0 100 100 0 100\n" for x, color, alpha in ((0, "FFFFFF", "80"), (200, "0000FF", "00")))
+    Path("boxes.ass").write_text(FORCED_ASS[:FORCED_ASS.index("Dialogue")].replace("[V4+", f"{matrix}\n[V4+") + boxes, encoding="utf-8")
+    video = burn_into_hdr(clips, Path("boxes.ass").absolute())
+    assert brightest(video, 2, "60:60:20:120") == pytest.approx(64 + (573 - 64) / 2, abs=15)
+    assert brightest(video, 2, "60:60:220:120") == pytest.approx(392, abs=15) # red at 203 nits, in BT.2020
+
+
+def test_burned_in_text_does_not_darken_tonemapped_video(clips):
+    if not works("-init_hw_device", "vulkan=vk0"):
+        pytest.skip("needs vulkan")
+    # Dimmer than the text, as tonemapping adapts to the brightest part of the picture
+    ffmpeg("-f", "lavfi", "-i", "color=0x606060:size=640x360:rate=24:duration=3,format=yuv420p10le",
+           "-f", "lavfi", "-i", "sine=duration=3", "-c:a", "ac3", "-c:v", "libx265", "-x265-params",
+           "log-level=none:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=1000,400:"
+           "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)", "dim.mkv")
+    def brightness(options): # above the text, and at its brightest
+        Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}}
+files: [{{name: Movie, vid_src: dim.mkv, aud_lang: en{options}}}]
+""", encoding="utf-8")
+        Path("show.pkl").unlink(missing_ok=True)
+        proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+        proj.scan_files()
+        proj.extract_subs_and_fonts()
+        proj.encode_vid(proj.files[0], 15.0)
+        frame = ffmpeg("-ss", 1.5, "-i", proj.files[0].vid_enc, "-frames:v", 1, "-vf", "format=gray", "-f", "rawvideo", "-")
+        return sum(frame[:640 * 60]) / (640 * 60), max(frame)
+    without, _ = brightness("")
+    above, text = brightness(f', hardsub_src: "{(clips / 'forced.ass').as_posix()}"')
+    assert above == pytest.approx(without, abs=2)
+    assert text > 240
 
 
 def test_large_sources_are_scaled_to_fit(clips):

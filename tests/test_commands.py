@@ -118,11 +118,27 @@ def test_tonemapping_has_a_vulkan_device(tools, profile):
     assert command.index("-init_hw_device") < command.index("-i")
 
 
+def test_text_is_drawn_after_tonemapping(tools):
+    graph = option(encode(tools, file={"source_hdr": True, "hardsub_enc": Path("forced.ass")}), "-vf")
+    assert graph.index("libplacebo=") < graph.index("subtitles=")
+
+
 def test_keeping_hdr_does_not_tonemap(tools):
     command = encode(tools, file={"source_hdr": True}, keephdr=True)
     assert "-vf" not in command
     assert "-init_hw_device" not in command
     assert option(command, "-strict") == "unofficial"
+
+
+@pytest.mark.parametrize("subs", ["forced.ass", "hsub1.mks"])
+@pytest.mark.parametrize("source_hdr, keephdr", [(True, True), (False, True), (True, False)])
+def test_only_subtitles_in_hdr_video_are_converted_to_hdr(tools, subs, source_hdr, keephdr):
+    command = encode(tools, file={"source_hdr": source_hdr, "hardsub_enc": Path(subs)}, keephdr=keephdr, cropstring="1920:800")
+    converted = [arg for arg in command if "color_trc=smpte2084" in arg]
+    assert len(converted) == (source_hdr and keephdr)
+    if converted:
+        assert "crop=1920:800" in option(command, "-filter_complex")
+        assert command.index("-init_hw_device") < command.index("-i")
 
 
 def test_filters_are_joined_in_order(tools):

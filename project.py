@@ -19,7 +19,7 @@ from models import Model,ModelType
 
 
 # Everything we write to the workspace, numbered by MediaFile.number
-WORKSPACE_FILES = re.compile(r"(vid|aud|sub|hsub|hdrsub|subsrc|hardsubsrc|start)\d+\.\w+")
+WORKSPACE_FILES = re.compile(r"(vid|aud|sub|hsub|subsrc|hardsubsrc|start)\d+\.\w+")
 
 
 class Project:
@@ -471,12 +471,6 @@ class Project:
                 return extract_sub_track(src, track, self.workdir, name + str(file.number),
                                          self.ui, convert_to_srt=convert_to_srt, sub_format=fmt)
 
-            def _for_burning_in(src):
-                if file.source_hdr and self.keeps_hdr(file) and src.suffix != IMAGE_SUBS_SUFFIX:
-                    print("Dimming the subtitles we're burning in for HDR")
-                    return dim_subtitles(src, self.workdir / f"hdrsub{file.number}.ass", self.ui)
-                return src
-
             # Extract a sidecar for the ffmpeg hardsub filter (keep ASS/etc, convert Timed Text)
             if self.hardsub_all:
                 if has_subs:
@@ -484,13 +478,12 @@ class Project:
                         file.sub_enc = _extract_sub(file.sub_src, file.sub_info, file.sub_track, "sub", False)
                     else:
                         file.sub_enc = file.sub_src
-                    file.sub_enc = _for_burning_in(file.sub_enc)
                     file.sub_track = 0
             elif file.hardsub_src:
                 if file.hardsub_src.suffix.lower() != ".srt":
                     file.hardsub_src = _extract_sub(file.hardsub_src, file.hardsub_info, file.hardsub_track, "hsub", False)
                     file.hardsub_track = 0
-                file.hardsub_enc = _for_burning_in(file.hardsub_src)
+                file.hardsub_enc = file.hardsub_src
                 print(f"Final hardsub source configured")
 
             # Mux-bound track: extract/convert only when needed; keep

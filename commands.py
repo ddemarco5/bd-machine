@@ -4,7 +4,6 @@ from pathlib import Path
 
 import constants
 from errors import PipelineError
-from hdr_subtitles import recolor_ass
 from runner import FFMPEG_PROGRESS_ARGS, run_tool
 from ui import UIManager
 
@@ -203,19 +202,53 @@ HDR_SIDE_DATA = ("MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL", "DYNAMIC_H
 # Only used for the files made by extract_image_subs, so it tells them apart from text
 IMAGE_SUBS_SUFFIX = ".mks"
 
-def _image_subs_graph(file, profile, filters) -> str:
+def _subs_to_hdr(alpha_mode) -> str:
+    """Filters that convert drawn subtitles (in RGB) from SDR to HDR10.
+
+    This makes white 203 nits, which is what HDR video uses for white text and graphics
+    (ITU-R BT.2408). libplacebo's inverse_tonemapping would stretch it to 10,000 nits.
+    """
+    return (f"setparams=range=full:color_primaries=bt709:color_trc=bt709:colorspace=gbr:alpha_mode={alpha_mode},"
+            "libplacebo=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:range=limited"
+            ":alpha_mode=straight:format=yuva420p10le")
+
+def _hdr_text_subs_graph(file, filters, subtitles) -> str:
+    """An ffmpeg filtergraph that applies `filters` to the video, and then draws text subtitles
+    on top in HDR. `subtitles` is the filter that draws them.
+
+    That filter can only draw SDR colors, so it gets an empty picture of its own. Its "alpha"
+    option makes anything see-through too faint, so draw on both black and white instead: the
+    more the results differ, the more see-through it is.
+    """
+    # ffmpeg adjusts the colors for SDR video if the file has any other matrix, or none
+    subtitles += ":force_style=YCbCr Matrix=None"
+    return ";".join([
+        # Without a format, scaling would change the video to the 8-bit RGB that we use for the subtitles
+        f"[0:v:{file.vid_track}]{','.join([*filters, 'format=yuv420p10le'])},split[video][copy]",
+        # The HDR metadata is about the video, so don't let it affect the subtitles
+        "[copy]sidedata=mode=delete,format=gbrp,lutrgb=r=0:g=0:b=0,split[black][copy2]",
+        f"[black]{subtitles},split[color][on_black]",
+        f"[copy2]negate,{subtitles},extractplanes=g[on_white_g]",
+        "[on_black]extractplanes=g[on_black_g]",
+        "[on_white_g][on_black_g]lut2=c0='255-max(x-y,0)'[alpha]",
+        f"[color][alpha]alphamerge,{_subs_to_hdr('premultiplied')}[subs]",
+        "[video][subs]overlay=format=yuv420p10[out]"])
+
+def _image_subs_graph(file, profile, filters, hdr) -> str:
     """An ffmpeg filtergraph that applies `filters` to the video, and then draws the image
-    subtitles from the second input on top."""
-    # TODO: these aren't adjusted for HDR, so they're far too bright there
+    subtitles from the second input on top. `hdr` is whether the result is HDR."""
     # The overlay's "auto" format would lower 10-bit video to 8-bit
     subs_format, overlay_format = ("yuva420p10le", "yuv420p10") if profile.is_10_bit else ("yuva420p", "yuv420")
     matrix = "bt709" if file.resolution[1] > 576 else "bt601"
+    convert = f",format=gbrap,{_subs_to_hdr('straight')}" if hdr else f":out_color_matrix={matrix},format={subs_format}"
     return ";".join([
         f"[0:v:{file.vid_track}]{','.join(filters) or 'null'},split[video][copy]",
         # The subtitles have to fit in the final picture, and one frame is enough to know its size
         "[copy]trim=end_frame=1[size]",
-        "[1:s:0][size]scale=w=rw:h=rh:force_original_aspect_ratio=decrease"
-        f":out_color_matrix={matrix},format={subs_format}[subs]",
+        # ffmpeg repeats each picture 1 microsecond before the next. libplacebo can't tell frames that
+        # close apart, and would leave subtitles on screen. The real ones are at whole milliseconds
+        "[1:s:0]select='lt(mod(pts,1000),999)'[pictures]",
+        f"[pictures][size]scale=w=rw:h=rh:force_original_aspect_ratio=decrease{convert}[subs]",
         # The last subtitle can stay up until long after the video, so stop when that ends
         f"[video][subs]overlay=x=(W-w)/2:y=(H-h)/2:format={overlay_format}:shortest=1[out]"])
 
@@ -228,6 +261,7 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
     outfile = out_path / ("vid" + str(file.number) + ".mkv")
     use_nvenc = profile.video_codec == "hevc_nvenc"
     tonemap = file.source_hdr and not keephdr
+    hdr = file.source_hdr and keephdr
 
     # build the level-setting string based on the encoder chosen
     if profile.video_codec == "libx264" or \
@@ -290,9 +324,6 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
             # "-tune", "animation",
         ]
 
-    # nvenc only needs the vulkan device when libplacebo has to upload to it (HDR -> SDR below)
-    hwinit = ["-init_hw_device", gpustring] if tonemap or not use_nvenc else []
-
     filters = []
     if file.interlaced:
         print("Interlaced file detected, deinterlacing")
@@ -312,7 +343,20 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
         filters.append(f"scale=w='min(iw,{max_width})':h='min(ih,{max_height})'"
                        ":force_original_aspect_ratio=decrease:force_divisible_by=2")
 
+    if tonemap:
+        print("HDR detected, using libplacebo to convert to SDR")
+        filters += ["hwupload",
+                    f"libplacebo=tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=limited:deband=true:gamut_mode=desaturate:format={profile.pixel_format}",
+                    "hwdownload",
+                    f"format={profile.pixel_format}"]
+        # The encoder would write these to our SDR file. libplacebo reads them, so this goes last
+        filters += [f"sidedata=mode=delete:type={type}" for type in HDR_SIDE_DATA]
+    elif hdr:
+        print("HDR source detected and our target video will also be hdr")
+
+    # These go after tonemapping, which would make the rest of the picture darker to fit bright text
     image_subs = None
+    hdr_text_subs = None
     if ((hardsub_all and file.sub_enc) or 
         file.hardsub_enc):
         if hardsub_all:
@@ -326,25 +370,24 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
         else:
             subpath = _escape_filter_path(sub_source)
             fontpath = _escape_filter_path(fontsdir)
-            filters.append(f"subtitles=filename={subpath}:fontsdir={fontpath}")
+            subtitles = f"subtitles=filename={subpath}:fontsdir={fontpath}"
+            if hdr:
+                hdr_text_subs = subtitles
+            else:
+                filters.append(subtitles)
 
-    if tonemap:
-        print("HDR detected, using libplacebo to convert to SDR")
-        filters += ["hwupload",
-                    f"libplacebo=tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=limited:deband=true:gamut_mode=desaturate:format={profile.pixel_format}",
-                    "hwdownload",
-                    f"format={profile.pixel_format}"]
-        # The encoder would write these to our SDR file. libplacebo reads them, so this goes last
-        filters += [f"sidedata=mode=delete:type={type}" for type in HDR_SIDE_DATA]
-    elif file.source_hdr:
-        print("HDR source detected and our target video will also be hdr")
+    # nvenc only needs the vulkan device for libplacebo, which converts HDR to SDR and subtitles to HDR
+    use_libplacebo = tonemap or hdr_text_subs or (hdr and image_subs)
+    hwinit = ["-init_hw_device", gpustring] if use_libplacebo or not use_nvenc else []
 
     video_args = ["-map", "v:" + str(file.vid_track)]
     if image_subs:
         # Without -seek_timestamp, ffmpeg moves the first subtitle to the start of the video
         video_args = ["-seek_timestamp", "1", "-i", image_subs.absolute(),
-                      "-filter_complex", _image_subs_graph(file, profile, filters),
+                      "-filter_complex", _image_subs_graph(file, profile, filters, hdr),
                       "-map", "[out]"]
+    elif hdr_text_subs:
+        video_args = ["-filter_complex", _hdr_text_subs_graph(file, filters, hdr_text_subs), "-map", "[out]"]
     elif filters:
         video_args += ["-vf", ",".join(filters)]
 
@@ -441,16 +484,6 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
         "-c:s", codec,
     ], outfile)
     _run_ffmpeg(command, ui_manager, f"Extracting {fmt or 'unknown'} subtitles to {outfile.name}")
-    return outfile
-
-def dim_subtitles(src, outfile, ui_manager: UIManager) -> Path:
-    """Make a copy of a subtitle file for burning into HDR video."""
-    if src.suffix.lower() not in (".ass", ".ssa"):
-        _run_ffmpeg(_ffmpeg_command(src, ["-c:s", "ass"], outfile), ui_manager, f"Converting {src.name} to ASS")
-        src = outfile
-    # Keep anything that isn't valid as it is
-    script = src.read_text(encoding="utf-8-sig", errors="surrogateescape")
-    outfile.write_text(recolor_ass(script), encoding="utf-8", errors="surrogateescape")
     return outfile
 
 def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path:
