@@ -127,7 +127,6 @@ def test_keeping_hdr_does_not_tonemap(tools):
     command = encode(tools, file={"source_hdr": True}, keephdr=True)
     assert "-vf" not in command
     assert "-init_hw_device" not in command
-    assert option(command, "-strict") == "unofficial"
 
 
 @pytest.mark.parametrize("subs", ["forced.ass", "hsub1.mks"])

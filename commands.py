@@ -414,11 +414,6 @@ def encode_video(file, out_path, profile, crf, hardsub, fontsdir, ui_manager: UI
         print(f"adding a video tune option of '{videotune}'")
         extra_args += ["-tune", videotune]
 
-    # Add option to allow our mp4 to be hdr/dv compliant
-    if keephdr:
-        print(f"enabling '-strict unofficial' to keep hdr")
-        extra_args += ["-strict", "unofficial"]
-
     command = _ffmpeg_command(file.vid_src, [
         *video_args,
         "-c:v", profile.video_codec,
