@@ -64,6 +64,32 @@ def test_time_left_for_the_episode_and_the_pass(panel):
     assert "Pass 5, 0:00:0" in history and history.endswith(" elapsed")
 
 
+def test_overall_moves_with_the_current_episode(panel):
+    manager = panel(120)
+
+    def overall():
+        return int(rows(manager)[3].split("]")[1].split("%")[0])
+    assert overall() == 0 # nothing to do yet
+    seen = []
+    for done in (0, 1):
+        manager.update_overall_progress(done, 2)
+        seen.append(overall()) # the last episode's 100% doesn't count towards the next one
+        for percent in (50, 100):
+            manager.update_episode_progress(percent)
+            seen.append(overall())
+    assert seen == [0, 25, 50, 50, 75, 100]
+
+    manager.update_overall_progress(0, 2) # the next pass
+    assert overall() == 0
+
+
+def test_everything_is_full_once_complete(panel):
+    manager = panel(120)
+    manager.update_episode_progress(100)
+    manager.update_overall_progress(2, 2)
+    assert all("100%" in row for row in rows(manager)[2:4])
+
+
 @pytest.mark.parametrize("progress, duration", [
     (None, 1000), (Progress(), 1000), (Progress(speed=0.0), 1000), (Progress(speed=2.0), 0)])
 def test_no_time_left_until_we_can_tell(panel, progress, duration):

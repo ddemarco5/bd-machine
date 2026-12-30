@@ -140,8 +140,8 @@ class UIManager(PlainUI):
         self._asking = False
         self._ep_text = "No episode"
         self._ep_pct = 0.0
-        self._ov_pct = 0.0
-        self._ov_text = "0/0"
+        self._ov_current = 0    # finished episodes
+        self._ov_total = 0
         self._running = False
         self._size = (0, 0)
         self._scrollback = deque(maxlen=self.SCROLLBACK_MAX)
@@ -373,13 +373,21 @@ class UIManager(PlainUI):
         left = self.term.truncate(left, max(0, w - self.term.length(right) - 1))
         return left + self.term.rjust(right, w - self.term.length(left))
 
+    def _overall_pct(self):
+        """How much of the pass is done, including the current episode."""
+        if self._ov_total <= 0:
+            return 0.0
+        return min(100.0, (self._ov_current * 100 + self._ep_pct) / self._ov_total)
+
     def _panel_rows(self, w):
         """The rows of the panel, none of them wider than `w`."""
         ep_left, pass_left = self._times_left()
         elapsed = f"{self._time(self._elapsed())} elapsed"
         # The right column. The pass only has a time left once there are episodes in it
         ep_details = ep_left
-        ov_details = f"{self._ov_text}, {pass_left}" if pass_left and self._pass else self._ov_text
+        ov_details = f"{self._ov_current}/{self._ov_total}"
+        if pass_left and self._pass:
+            ov_details += f", {pass_left}"
         hist_details = f"Pass {self._pass}, {elapsed}" if self._pass else elapsed
         details_w = max(self.DETAILS_W, len(ep_details), len(ov_details), len(hist_details))
         # Budget per row: LABEL_W + `[` + bar_w + `] NNN%` + 2 spaces + details_w <= w
@@ -389,7 +397,7 @@ class UIManager(PlainUI):
             self._divider(w),
             self._status_row(w),
             self._label(self._ep_text + ":") + self._bar(self._ep_pct, bar_w) + "  " + ep_details,
-            self._label("Overall:") + self._bar(self._ov_pct, bar_w) + "  " + ov_details,
+            self._label("Overall:") + self._bar(self._overall_pct(), bar_w) + "  " + ov_details,
             self._label("History:") + self._history_bar(bar_w) + "  " + hist_details,
         ]
         # A row that's too wide would wrap, and scroll or overwrite the others
@@ -468,12 +476,10 @@ class UIManager(PlainUI):
         """`later_ms` is the duration of everything to encode after the current episode."""
         with self._lock:
             self._later_ms = later_ms
-            if total > 0:
-                self._ov_pct = current / total * 100
-                self._ov_text = f"{current}/{total}"
-            else:
-                self._ov_pct = 0.0
-                self._ov_text = "0/0"
+            self._ov_current, self._ov_total = current, total
+            if current < total:
+                # On to the next episode, so don't count the last one's progress towards it
+                self._ep_pct = 0.0
             self._refresh_panel()
 
     def update_pass(self, number: int):
