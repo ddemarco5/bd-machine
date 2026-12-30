@@ -89,6 +89,13 @@ def test_tonemapping_has_a_vulkan_device(tools, profile):
     assert command.index("-init_hw_device") < command.index("-i")
 
 
+def test_hdr_metadata_is_removed_once_tonemapping_has_used_it(tools):
+    names = [f.split(":")[0] for f in option(encode(tools, episode={"hdr": True}), "-vf").split(",")]
+    removals = [i for i, name in enumerate(names) if name == "sidedata=mode=delete"]
+    assert len(removals) == len(commands.HDR_SIDE_DATA)
+    assert min(removals) > names.index("libplacebo=tonemapping=auto")
+
+
 def test_keeping_hdr_does_not_tonemap(tools):
     command = encode(tools, episode={"hdr": True}, keephdr=True)
     assert "-vf" not in command

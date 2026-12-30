@@ -1,5 +1,6 @@
 import math
 import os
+import re
 import pickle
 from pymediainfo import MediaInfo
 
@@ -338,6 +339,17 @@ class Project:
                 
                 
         print("Scanned all files")
+
+        if self.hdr:
+            # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on
+            profile_5 = [str(e.vid_src) for e in self.episodes
+                         if re.match(r"dv\w+\.05", e.media_info.video_tracks[0].hdr_format_profile or "")]
+            if profile_5:
+                # TODO: convert these to HDR10 instead of refusing them
+                raise PipelineError(
+                    "These files are Dolby Vision profile 5, which would come out with the wrong colors in an HDR "
+                    "project. Remove 'hdr: true' to convert them to SDR, or use a different source:\n  "
+                    + "\n  ".join(profile_5))
         
         # Go through and accumulate the duration
         self.total_duration = 0

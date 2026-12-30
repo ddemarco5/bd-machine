@@ -106,6 +106,7 @@ episodes:
     # HDR made SDR, audio from the separate file, no subtitles
     info = MediaInfo.parse(second)
     assert info.video_tracks[0].transfer_characteristics == "BT.709"
+    assert info.video_tracks[0].hdr_format is None
     assert info.audio_tracks[0].format == "AC-3"
     assert info.text_tracks == []
 
@@ -114,6 +115,20 @@ episodes:
 
     # Loading it again has nothing left to do
     assert build_project_from_yaml("show.yaml", ui_manager=UIManager()).project_state is proj.state.DONE
+
+
+def test_hdr_project_keeps_its_metadata(clips):
+    if not works("-c:v", "hevc_nvenc"):
+        pytest.skip("can't encode with hevc_nvenc here")
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700, hdr: true}}
+episodes: [{{ep_num: 1, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=UIManager())
+    proj.scan_episodes()
+    proj.encode_vid(proj.episodes[0], 30.0)
+    video = MediaInfo.parse(proj.episodes[0].vid_enc).video_tracks[0]
+    assert (video.hdr_format, video.transfer_characteristics) == ("SMPTE ST 2086", "PQ")
 
 
 def test_preflight_rejects_an_unknown_encoder():

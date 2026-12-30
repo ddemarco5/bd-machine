@@ -89,6 +89,11 @@ def extract_elementary_dts_audio(episode, out_path, ui_manager: UIManager) -> Pa
     return out_path / filename
 
 # The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
+# Everything describing an HDR picture that ffmpeg carries along with each frame
+HDR_SIDE_DATA = ("MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL", "DYNAMIC_HDR_PLUS", "DYNAMIC_HDR_VIVID",
+                 "DOVI_RPU_BUFFER", "DOVI_METADATA", "AMBIENT_VIEWING_ENVIRONMENT")
+
+
 def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, *,
                  cropstring, scalestring, videotune, keephdr, two_pass,
                  start_time=None, stop_time=None) -> Path:
@@ -193,6 +198,8 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
                     f"libplacebo=tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=limited:deband=true:gamut_mode=desaturate:format={profile.pixel_format}",
                     "hwdownload",
                     f"format={profile.pixel_format}"]
+        # The encoder would write these to our SDR file. libplacebo reads them, so this goes last
+        filters += [f"sidedata=mode=delete:type={type}" for type in HDR_SIDE_DATA]
     elif episode.hdr:
         print("HDR source detected and our target video will also be hdr")
 

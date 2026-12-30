@@ -51,6 +51,27 @@ def test_video_flags(make_project, media):
     assert ep.hdr and ep.interlaced and ep.framerate == "24000/1001"
 
 
+def dolby_vision(profile):
+    return media_info(hdr_format="Dolby Vision", hdr_format_profile=profile)
+
+
+def test_dolby_vision_without_hdr10_cannot_stay_hdr(make_project, media):
+    media["a.mkv"] = dolby_vision("dvhe.05")
+    media["b.mkv"] = dolby_vision("dvhe.08 / ")
+    media["c.mkv"] = dolby_vision("dvh1.05")
+    proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"}, hdr=True)
+    with pytest.raises(PipelineError, match="profile 5") as error:
+        proj.scan_episodes()
+    assert "a.mkv" in str(error.value) and "c.mkv" in str(error.value)
+    assert "b.mkv" not in str(error.value)
+
+
+@pytest.mark.parametrize("profile, hdr", [("dvhe.05", False), ("dvhe.08 / ", True), (None, True)])
+def test_other_hdr_sources_are_accepted(make_project, media, profile, hdr):
+    media["video.mkv"] = dolby_vision(profile)
+    assert scanned(make_project(hdr=hdr)).hdr
+
+
 # --- audio -----------------------------------------------------------------
 
 @pytest.mark.parametrize("track, encode_aud, expected", [
