@@ -64,7 +64,14 @@ OPTIONAL_SETTINGS = {
     "scalestring": ("scalestring", _as_is),
     "videotune": ("videotune", _as_is),
 }
-PROJECT_KEYS = {"work_dir", "output_dir", "fonts_dir", "profile", *OPTIONAL_SETTINGS}
+REQUIRED_SETTINGS = ("work_dir", "output_dir", "fonts_dir", "profile")
+PROJECT_KEYS = {*REQUIRED_SETTINGS, *OPTIONAL_SETTINGS}
+
+
+def _require(cfg, keys, where):
+    missing = [k for k in keys if cfg.get(k) is None]
+    if missing:
+        raise PipelineError(f"{where} is missing required keys: {missing}")
 
 
 def build_project_from_yaml(yaml_path, ui_manager=None):
@@ -88,6 +95,7 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     unknown = set(proj_cfg) - PROJECT_KEYS
     if unknown:
         raise PipelineError(f"{yaml_path}: 'project' has unknown keys: {sorted(unknown)}")
+    _require(proj_cfg, REQUIRED_SETTINGS, f"{yaml_path}: 'project'")
 
     episodes_cfg = config.get("episodes") or []
     if not isinstance(episodes_cfg, list):
@@ -113,6 +121,7 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
 
     # --- Sources ---
     for src in sources_cfg:
+        _require(src, ["name"], f"{yaml_path}: a source")
         proj.add_source(src["name"])
 
     # --- Episodes ---
@@ -124,7 +133,8 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     # Handled explicitly below / already required positional args.
     reserved = {"self", "ep_num", "vid_src", "origin_src"}
     yaml_only = {"source"}  # YAML aliases that map to a different ctor kwarg
-    for ep in episodes_cfg:
+    for i, ep in enumerate(episodes_cfg, start=1):
+        _require(ep, ["ep_num", "vid_src"], f"{yaml_path}: episode entry {i}")
         unknown = set(ep) - ep_params - yaml_only - {"ep_num", "vid_src"}
         if unknown:
             raise PipelineError(

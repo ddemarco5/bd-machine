@@ -1,5 +1,6 @@
 import sys
 from errors import PipelineError
+from preflight import run_preflight
 from project_loader import build_project_from_yaml
 from ui import UIManager
 from ui_redirector import PrintRedirector
@@ -24,6 +25,8 @@ if __name__ == "__main__":
             ui.update_status("Initializing...")
             try:
                 proj = build_project_from_yaml(config_path, ui_manager=ui)
+                ui.update_status("Checking tools and files...")
+                run_preflight(proj)
                 if crf_hint is not None:
                     print(f"Recieved CRF hint of {crf_hint} from CLI")
                     proj.process_project(crf_hint=float(crf_hint))
@@ -37,7 +40,8 @@ if __name__ == "__main__":
                 exit_code = 130
             except PipelineError as e:
                 ui.update_status("Failed, see the log above")
-                ui.log(f"ERROR: {e}")
+                for line in f"ERROR: {e}".splitlines():
+                    ui.log(line)
                 exit_code = 1
         finally:
             redirector.stop()
