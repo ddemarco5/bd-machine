@@ -16,7 +16,6 @@ from commands import *
 from episode import Episode
 from errors import PipelineError
 from models import Model,ModelType
-from source import Source
 
 
 class Project:
@@ -36,8 +35,10 @@ class Project:
         self.workdir = None
         self.outputdir = None
         
+        # One Model per video source, fitted to its CRF -> bitrate curve by
+        # profile_crf_curve. Episode.source is an index into this
         self.sources = []
-        
+
         self.episodes = []
         self.total_duration = 0
         self.total_audio_size = 0
@@ -136,38 +137,20 @@ class Project:
             raise PipelineError("Fonts directory and workspace directory cannot be identical")
         self.fonts_dir = self._ensure_dir(fontdir, "fonts")
 
-    def add_source(self, name=None):
-        for s in self.sources:
-            if s.name == name:
-                print("source is already in list, skipping")
-                return
-        newsrc = Source(name)
-        print(f"Added source {newsrc.name}")
-        self.sources.append(newsrc)
-    
-    def get_source(self, name: str) -> Source:
-        for s in self.sources:
-            if s.name == name:
-                return s
-        raise PipelineError(f"Could not find a source named '{name}'")
-      
     # The money, we'll bisect our crf taking into account the percentage from various sources  
     def calc_target_crf(self):
-        runtime_list = [0] * len(self.sources)
-        
-        # accumulate our runtimes
+        runtimes = [0] * len(self.sources) # in ms
         for e in self.episodes:
-            src_idx = self.sources.index(e.source)
-            runtime_list[src_idx] += e.duration_src
-            
+            runtimes[e.source] += e.duration_src
+
+        def video_sizes(crf):
+            """Estimated bytes of video from each source."""
+            return [model.bitrate_given_crf(crf) / 8 * runtime / 1000
+                    for model, runtime in zip(self.sources, runtimes)]
+
         def weighted_crf(crf):
-            # print(f"Checking crf {crf}")
-            total_data_used = 0 # in bytes
-            for i in range(0, len(runtime_list)):
-                bitrate = self.sources[i].model.bitrate_given_crf(crf)
-                total_data_used += (bitrate/8) * (runtime_list[i]/1000)
-            return (total_data_used + self.total_audio_size) - self.TARGET_SIZE
-        
+            return sum(video_sizes(crf)) + self.total_audio_size - self.TARGET_SIZE
+
         botrange = constants.CRF_MIN
         toprange = 40
         # bisect needs the target to fall inside the range, so handle being off either end
@@ -182,17 +165,12 @@ class Project:
         
         if result.converged:
             print(f"found a valid crf value of {result.root:.6f}")
-            # Debug output
-            print(f"the values of runtime_list are {runtime_list}")
-            print("Estimated bitrate per source:")
-            for i in range(0, len(self.sources)):
-            # for s in self.sources:
-                bitrate = self.sources[i].model.bitrate_given_crf(result.root)
-                data_usage = (bitrate/8) * (runtime_list[i]/1000)
-                data_usage_perc = (data_usage / self.TARGET_SIZE) * 100
-                print(f"{self.sources[i].name}: {bitrate/1000}kbps")
-                print(f"{data_usage/1000:.3f}kB, or {data_usage_perc:.3f}% of the total disc capacity")
-                print("(should be less than 100 due to audio/sub stream sizes)")
+            print("Estimated video per source:")
+            for i, size in enumerate(video_sizes(result.root)):
+                if size: # source numbers can be skipped
+                    print(f"Source {i + 1}: {self.sources[i].bitrate_given_crf(result.root)/1000:.3f}kbps, "
+                          f"{size/1000:.3f}kB or {size / self.TARGET_SIZE * 100:.3f}% of the total disc capacity")
+            print("(should be less than 100 due to audio/sub stream sizes)")
         else:
             raise PipelineError("Could not converge on a starting crf")
 
@@ -250,7 +228,7 @@ class Project:
 
         Callers (e.g. project_loader) construct the Episode directly so we
         don't have to mirror Episode.__init__'s signature here. This method
-        only handles project-level concerns: dedup, default-source fallback,
+        only handles project-level concerns: dedup, making room for its source,
         and applying project-wide encode-passthrough flags.
         """
         # TODO: make sure we don't add episodes if they already,
@@ -260,12 +238,8 @@ class Project:
                 print("An episode of this number has already been added, skipping")
                 return
 
-        # If the caller didn't pin an origin source, fall back to the first
-        # project source (creating a default one if the project has none).
-        if episode.source is None:
-            if len(self.sources) == 0:
-                self.add_source("Default")
-            episode.source = self.sources[0]
+        while len(self.sources) <= episode.source:
+            self.sources.append(Model(ModelType.EXPONENTIAL))
 
         # If we don't have to burn in the subs we can save the passed src as the final data to be muxxed.
         # Audio isn't handled here as process_audio has to check its codec first.
@@ -274,7 +248,7 @@ class Project:
 
         self.episodes.append(episode)
         print(f"Added episode {episode.ep_num} - {episode.ep_name}: {episode.vid_src}")
-        print("From source: " + episode.source.name)
+        print(f"From source: {episode.source + 1}")
         
     def _record_size_history(self, percent_off):
         """Append a size-error data point and mirror it to the UI's History bar.
@@ -527,8 +501,7 @@ class Project:
         self.save()
 
     
-    # Run this to build a baseline crf dataset and write it to a file as well
-    # as the episode's source object    
+    # Run this to build a baseline crf dataset for each of our sources
     def profile_crf_curve(self, range_lo=20, range_hi=30) -> None:
         # How many points to profile. Our model needs at least 3 to fit
         stepsize = 4
@@ -540,23 +513,20 @@ class Project:
         
         workpath = self._ensure_dir("./profile", "profiling")
 
-        # We need a new profile curve for each unique video source
-        profile_eps = []
-        for s in self.sources:
-            for e in self.episodes:
-                if e.source == s:
-                    print(f"Episode {e.ep_num} is of source {s.name}, using")
-                    profile_eps.append(e)
-                    break
-        
-        print(f"Need to profile {len(profile_eps)} episodes from {len(self.sources)} sources.")
-        
+        # Each source gets its own curve, measured from its first episode
+        profile_eps = {}
+        for e in self.episodes:
+            profile_eps.setdefault(e.source, e)
+        print(f"Need to profile {len(profile_eps)} source(s)")
+
         point = 0
-        for ep in profile_eps:
+        for source, ep in profile_eps.items():
+            model = self.sources[source]
+            print(f"Profiling source {source + 1} using episode {ep.ep_num}")
             for crf in crfs:
                 point += 1
             # while self.current_crf <= range_hi:
-                if crf in ep.source.model.crf_data:
+                if crf in model.crf_data:
                     print(f"We've previously profiled point {crf}, skipping")
                     continue
                 print(f"Profiling video with crf: {crf}")
@@ -576,8 +546,7 @@ class Project:
                 
                 if bitrate is None:
                     raise PipelineError(f"Couldn't read the bitrate of the profiling encode {result}")
-                # Add the data to our source object
-                ep.source.model.add_data_point(crf, bitrate)
+                model.add_data_point(crf, bitrate)
                 self.save()
                 print(f"crf: {crf}\nbitrate: {bitrate}")
                 # Delete our file to prepare for next loop iteration

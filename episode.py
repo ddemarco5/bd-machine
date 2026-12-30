@@ -1,7 +1,5 @@
 from pathlib import Path
 
-from source import Source
-
 
 def _mkvmerge_track_id(track) -> int:
     """The number mkvmerge gives a track, which is its position in the file whatever
@@ -13,7 +11,7 @@ def _mkvmerge_track_id(track) -> int:
 
 class Episode:
     
-    def __init__(self, ep_num, origin_src:Source, vid_src, name=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
+    def __init__(self, ep_num, vid_src, name=None, source=0, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
         
         # General bookkeeping info
         self.ep_num = ep_num
@@ -33,8 +31,8 @@ class Episode:
         self.hardsub_track = hardsub_track
         self.hardsub_info = None
         
-        # Origin source of the video, as in where it was pulled from
-        self.source = origin_src
+        # Index into Project.sources. Episodes that compress alike share one
+        self.source = source
         
         # video track usage identifier
         self.vid_track = 0

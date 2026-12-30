@@ -11,8 +11,8 @@ REQUIRED = {"work_dir": "work", "output_dir": "out", "fonts_dir": "fonts", "prof
 EPISODE = {"ep_num": 1, "vid_src": "video.mkv"}
 
 
-def load(project=(), episodes=(EPISODE,), sources=()):
-    config = {"project": REQUIRED | dict(project), "episodes": list(episodes), "sources": list(sources)}
+def load(project=(), episodes=(EPISODE,)):
+    config = {"project": REQUIRED | dict(project), "episodes": list(episodes)}
     Path("show.yaml").write_text(yaml.dump(config), encoding="utf-8")
     return build_project_from_yaml("show.yaml")
 
@@ -34,9 +34,15 @@ def test_optional_settings():
 
 
 def test_episode_options():
-    [ep] = load(sources=[{"name": "bluray"}], episodes=[
-        EPISODE | {"name": "Pilot", "source": "bluray", "aud_track": 1, "sub_track": 2, "hardsub_track": 0}]).episodes
-    assert (ep.ep_name, ep.source.name, ep.aud_track, ep.sub_track, ep.hardsub_track) == ("Pilot", "bluray", 1, 2, 0)
+    [ep] = load(episodes=[
+        EPISODE | {"name": "Pilot", "source": 2, "aud_track": 1, "sub_track": 2, "hardsub_track": 0}]).episodes
+    assert (ep.ep_name, ep.source, ep.aud_track, ep.sub_track, ep.hardsub_track) == ("Pilot", 1, 1, 2, 0)
+
+
+def test_sources_are_counted_from_1_and_optional():
+    proj = load(episodes=[EPISODE, EPISODE | {"ep_num": 2, "source": 3}, EPISODE | {"ep_num": 3, "source": 1}])
+    assert [ep.source for ep in proj.episodes] == [0, 2, 0]
+    assert len(proj.sources) == 3
 
 
 def test_options_can_be_left_empty():
@@ -52,12 +58,9 @@ def test_options_can_be_left_empty():
     ({"project": {"target_size": "NOPE"}}, "Unknown target_size 'NOPE'"),
     ({"episodes": [EPISODE | {"audtrack": 1}]}, r"unknown keys: \['audtrack'\]"),
     ({"episodes": [{"ep_num": 1}]}, r"episode entry 1 is missing required keys: \['vid_src'\]"),
-    ({"episodes": [EPISODE | {"source": "dvd"}]}, "source named 'dvd'"),
-    ({"sources": [{"title": "dvd"}]}, r"unknown keys: \['title'\]"),
-    ({"sources": [{"name": None}]}, r"missing required keys: \['name'\]"),
-    ({"sources": ["dvd"]}, "a source must be a list of 'key: value' options"),
+    ({"episodes": [EPISODE | {"source": "dvd"}]}, "source has to be a whole number"),
+    ({"episodes": [EPISODE | {"source": 0}]}, "source is counted from 1"),
     ({"episodes": ["video.mkv"]}, "episode entry 1 must be a list of 'key: value' options"),
-    ({"episodes": [EPISODE | {"origin_src": "dvd"}]}, r"unknown keys: \['origin_src'\]"),
     ({"episodes": [EPISODE | {"self": 1}]}, r"unknown keys: \['self'\]"),
     ({"episodes": [EPISODE, EPISODE]}, "episode entry 2 has the same ep_num as an earlier one: 1"),
     ({"episodes": [EPISODE | {"ep_num": "1"}]}, "ep_num has to be a whole number"),

@@ -86,7 +86,7 @@ def test_whole_project(clips, profile, crf_hint):
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: {profile}}}
 episodes:
   - {{ep_num: 1, vid_src: "{(clips / 'sdr.mkv').as_posix()}", name: "Who: What?", hardsub_track: 1}}
-  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}"}}
+  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}", source: 2}}
   - {{ep_num: 3, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())

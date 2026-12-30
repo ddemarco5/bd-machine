@@ -166,5 +166,20 @@ def test_first_guess(make_project, minutes, expected):
     proj = make_project()
     proj.episodes[0].duration_src = minutes * MINUTE
     for crf, bitrate in PROFILED.items():
-        proj.sources[0].model.add_data_point(crf, bitrate)
+        proj.sources[0].add_data_point(crf, bitrate)
+    assert proj.calc_target_crf() == expected
+
+
+@pytest.mark.parametrize("minutes, expected", [
+    ((172, 0), 18.25),
+    ((0, 172), 23.25), # needs twice the bitrate, so a higher crf
+    ((86, 86), 21.0),
+])
+def test_first_guess_weighs_sources_by_runtime(make_project, minutes, expected):
+    proj = make_project({}, {"source": 2}) # 1 is unused
+    for ep, length in zip(proj.episodes, minutes):
+        ep.duration_src = length * MINUTE
+    for crf, bitrate in PROFILED.items():
+        proj.sources[0].add_data_point(crf, bitrate)
+        proj.sources[2].add_data_point(crf, bitrate * 2)
     assert proj.calc_target_crf() == expected

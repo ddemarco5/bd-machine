@@ -65,13 +65,6 @@ project:
   #   UBP_X700 (hevc_nvenc): hq, uhq, ... (default: uhq)
   # videotune: uhq
 
-# Optional. Where the episodes were taken from, such as a disc or a release. The first
-# episode of each source is test encoded to learn how well that source compresses, so
-# split up episodes that look very different. Without this they all share one source.
-# sources:
-#   - name: "Season 1 Blu-ray"  # required, any name you like
-#   - name: "Season 2 WEB-DL"
-
 episodes:
     # --- Required ---
 
@@ -86,8 +79,11 @@ episodes:
     # Used in the output filename. Defaults to "Episode <ep_num>"
     name: "Episode 1"
 
-    # Which of the `sources` above this is from. Defaults to the first one
-    # source: "Season 1 Blu-ray"
+    # Number of the video source this is from, such as a disc or a release, counted from 1
+    # (default). Sources compress differently, so the first episode of each one is test
+    # encoded to estimate the quality that fills the disc. Give episodes that look very
+    # different their own number, the rest can leave this out
+    # source: 1
 
     # File to take the audio from. Defaults to vid_src
     # aud_src: "/audio/path.mka"

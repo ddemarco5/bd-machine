@@ -8,7 +8,6 @@ from conftest import audio, media_info, text
 from errors import PipelineError
 from models import Model, ModelType
 from project import Project
-from source import Source
 
 
 def scanned(proj):
@@ -190,7 +189,7 @@ def test_profiling_runs_the_same_encode_as_the_real_thing(make_project, media, t
     proj.profile_crf_curve(20, 30)
     profiled = list(tools.commands)
     tools.commands.clear()
-    for crf in ep.source.model.crf_data:
+    for crf in proj.sources[0].crf_data:
         proj.encode_vid(ep, crf, force=True)
 
     assert len(profiled) == 4
@@ -215,14 +214,16 @@ def test_resuming_with_an_already_finished_episode(make_project, tools):
 
 
 def test_profiling_counts_the_points_of_every_source(make_project, media, tools):
-    proj = make_project({"vid_src": "a.mkv", "origin_src": Source("a")}, {"vid_src": "b.mkv", "origin_src": Source("b")})
-    proj.sources = [ep.source for ep in proj.episodes]
+    proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "a2.mkv"}, {"vid_src": "b.mkv", "source": 2}) # 1 is unused
     proj.scan_episodes()
-    proj.episodes[0].source.model.add_data_point(30.0, 1000) # from a run that was stopped
+    proj.sources[0].add_data_point(30.0, 1000) # from a run that was stopped
     run = tools.run
     tools.run = lambda command: Path(command[-1]).touch() or run(command)
     proj.profile_crf_curve(20, 30)
     assert [c.args[1:] for c in proj.ui.update_task.call_args_list] == [(point, 8) for point in range(2, 9)]
+    # Only the first episode of each source is used, and the results are saved with the project
+    assert [Path(c[c.index("-i") + 1]).name for c in tools.named("ffmpeg")] == ["a.mkv"] * 3 + ["b.mkv"] * 4
+    assert [len(model.crf_data) for model in Project.load_or_build("test").sources] == [4, 0, 4]
 
 
 def test_ui_is_told_how_much_of_the_pass_is_left(make_project, monkeypatch):

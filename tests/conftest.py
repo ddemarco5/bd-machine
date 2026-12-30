@@ -90,6 +90,6 @@ def make_project(tools, media):
             assert hasattr(proj, name), name
             setattr(proj, name, value)
         for i, kwargs in enumerate(episodes or [{}], start=1):
-            proj.add_episode(Episode(**{"ep_num": i, "origin_src": None, "vid_src": "video.mkv", "name": "Pilot"} | kwargs))
+            proj.add_episode(Episode(**{"ep_num": i, "vid_src": "video.mkv", "name": "Pilot"} | kwargs))
         return proj
     return make

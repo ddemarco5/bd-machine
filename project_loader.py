@@ -15,14 +15,11 @@ Schema (see example.yaml):
       scalestring: <str>       # optional
       videotune: <str>         # optional
 
-    sources:                   # optional; if omitted a default source is auto-created
-      - name: <str>
-
     episodes:
       - ep_num: <int>          # required, unique
         vid_src: <path>        # required
         name: <str>            # optional
-        source: <str>          # optional, must match a name under `sources:`
+        source: <int>          # optional, counted from 1, default 1
         aud_track: <int>       # optional, default 0
         sub_track: <int>       # optional, default 0
         aud_src: <path>        # optional
@@ -72,6 +69,13 @@ def _number(key, value):
     return value
 
 
+def _source(key, value):
+    # Counted from 1 in the YAML, but Episode wants an index
+    if _number(key, value) == 0:
+        raise PipelineError(f"{key} is counted from 1, not 0")
+    return value - 1
+
+
 def _text(key, value):
     if not isinstance(value, str):
         raise PipelineError(f"{key} has to be text, put quotes around it (YAML read it as {value!r})")
@@ -97,10 +101,11 @@ OPTIONAL_SETTINGS = {
 REQUIRED_SETTINGS = ("work_dir", "output_dir", "fonts_dir", "profile")
 PROJECT_KEYS = {*REQUIRED_SETTINGS, *OPTIONAL_SETTINGS}
 
-# Episode keys that need checking, the others can be anything
-EPISODE_CHECKS = {
+# Episode keys -> conversion. Any that aren't listed are passed on as they are.
+EPISODE_SETTINGS = {
     "ep_num": _number,
     "vid_src": _text,
+    "source": _source,
     "aud_src": _optional(_text),
     "sub_src": _optional(_text),
     "hardsub_src": _optional(_text),
@@ -153,10 +158,6 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     if not isinstance(episodes_cfg, list):
         raise PipelineError(f"{yaml_path}: 'episodes' must be a list")
 
-    sources_cfg = config.get("sources") or []
-    if not isinstance(sources_cfg, list):
-        raise PipelineError(f"{yaml_path}: 'sources' must be a list")
-
     # --- Project-level setup ---
     # Use the YAML filename (without extension) as the project name.
     name = yaml_path.stem
@@ -171,35 +172,24 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
         if key in proj_cfg:
             setattr(proj, attr, convert(key, proj_cfg[key]))
 
-    # --- Sources ---
-    for src in sources_cfg:
-        _check_mapping(src, f"{yaml_path}: a source")
-        _check_unknown(src, {"name"}, f"{yaml_path}: a source")
-        _require(src, ["name"], f"{yaml_path}: a source")
-        proj.add_source(src["name"])
-
     # --- Episodes ---
     # Build Episode instances directly from each YAML entry and hand them to
     # the project. The accepted keys are derived from Episode.__init__'s
     # signature so adding a new field to Episode is picked up here
     # automatically — no Project.add_episode passthrough to keep in sync.
-    # `source` is the YAML's name for origin_src, which takes a Source.
-    ep_keys = set(inspect.signature(Episode.__init__).parameters) - {"self", "origin_src"} | {"source"}
+    ep_keys = set(inspect.signature(Episode.__init__).parameters) - {"self"}
     seen = set()
     for i, ep in enumerate(episodes_cfg, start=1):
         where = f"{yaml_path}: episode entry {i}"
         _check_mapping(ep, where)
         _require(ep, ["ep_num", "vid_src"], where)
         _check_unknown(ep, ep_keys, f"{yaml_path}: episode {ep['ep_num']!r}")
-        for key, check in EPISODE_CHECKS.items():
-            if key in ep:
-                check(f"{where}: {key}", ep[key])
+        settings = {key: EPISODE_SETTINGS[key](f"{where}: {key}", value) if key in EPISODE_SETTINGS else value
+                    for key, value in ep.items()}
         if ep["ep_num"] in seen:
             raise PipelineError(f"{where} has the same ep_num as an earlier one: {ep['ep_num']}")
         seen.add(ep["ep_num"])
-        kwargs = {k: v for k, v in ep.items() if k != "source"}
-        origin_src = proj.get_source(ep["source"]) if "source" in ep else None
-        episode = Episode(origin_src=origin_src, **kwargs)
+        episode = Episode(**settings)
         proj.add_episode(episode)
 
     return proj
