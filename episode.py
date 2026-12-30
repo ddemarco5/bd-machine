@@ -2,6 +2,15 @@ from pathlib import Path
 
 from source import Source
 
+
+def _mkvmerge_track_id(track) -> int:
+    """The number mkvmerge gives a track, which is its position in the file whatever
+    its type. MediaInfo has that as "2", or "0-2" in transport streams, and leaves it
+    out for files that are a single stream (.ac3, .srt).
+    """
+    return int((track.streamorder or "0").split("-")[-1])
+
+
 class Episode:
     
     def __init__(self, ep_num, origin_src:Source, vid_src, name=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
@@ -81,9 +90,7 @@ class Episode:
         return self.vid_track
         
     def get_aud_tracknum_absolute(self):
-        # Add the number of video tracks to the audio track to get the absolute track index
-        return len(self.audio_info.video_tracks) + self.aud_track
+        return _mkvmerge_track_id(self.audio_info.audio_tracks[self.aud_track])
        
     def get_sub_tracknum_absolute(self):
-        # Add the number of video tracks to the audio track to get the absolute track index
-        return len(self.sub_info.video_tracks) + len(self.sub_info.audio_tracks) + self.sub_track
+        return _mkvmerge_track_id(self.sub_info.text_tracks[self.sub_track])

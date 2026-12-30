@@ -1,19 +1,114 @@
+# Every option bd-machine accepts. Options that are commented out are optional,
+# and show an example value rather than their default.
+#
+# The project is named after this file, and its progress is saved to <name>.pkl in
+# the directory you run from. Once that exists, changes to episodes in here are
+# ignored and removed project options keep their old value, so delete it to start over.
+#
+# Relative paths start from the directory you run from, not from this file.
+# Single quotes ' must be used if using windows' \ directory delimiter
+
 project:
-  # project name is taken from this file's stem
+  # --- Required ---
+
+  # Where intermediate files go (encoded video, audio and extracted subtitles).
+  # They're named by episode number only, so don't share it between unfinished projects.
+  # This and the two directories below are created if missing.
   work_dir: workspace
+
+  # Where the finished episodes go, as "<ep_num> - <name>.mkv"
   output_dir: encoded
+
+  # Fonts for burned in subtitles. Fonts attached to the source mkv are extracted to
+  # here, add any others yourself. Can't be the same directory as work_dir.
   fonts_dir: fonts
+
+  # The player to encode for, which picks the codecs and quality limits (see constants.py)
+  #   UBP_X700:  4K blu-ray player, 10-bit HEVC (needs an NVIDIA GPU)
+  #   BDP_S3700: 1080p blu-ray player, 8-bit H.264. Doesn't downscale by itself, so
+  #              set scalestring for 4K sources
   profile: UBP_X700
+
+  # --- Optional ---
+
+  # Size that all of the episodes together should fill
+  #   BD_SIZE:    single layer BD-R, 25GB (default)
+  #   BD_DL_SIZE: dual layer BD-R, 50GB
+  target_size: BD_SIZE
+
+  # true:  keep HDR sources in HDR. Needs a 10-bit profile, and Dolby Vision profile 5
+  #        sources aren't supported
+  # false: convert HDR sources to SDR (default)
+  # SDR sources stay SDR either way
   hdr: true
+
+  # true:  burn each episode's sub_track into the video, leaving no subtitle track in
+  #        the output. The hardsub_src and hardsub_track episode options are ignored
+  # false: include sub_track as a subtitle track that can be turned off (default)
   hardsub: true
 
+  # true:  always re-encode audio, to stereo in the profile's codec (AAC)
+  # false: only re-encode audio that the player doesn't support (default)
+  encode_aud: false
+
+  # Crop the video, as width:height:x:y in source pixels. x and y are the top left corner
+  # of what's kept. Used as is by ffmpeg's crop filter, keep the quotes.
+  # cropstring: "3840:1600:0:280"
+
+  # Resize the video (after cropping), as width:height. -2 works out that side from the
+  # aspect ratio. Used as is by ffmpeg's scale filter, keep the quotes.
+  # scalestring: "1920:-2"
+
+  # Tune the encoder for a type of content, passed to ffmpeg as -tune. Values depend on
+  # the profile's encoder:
+  #   BDP_S3700 (libx264):   film, animation, grain, ... (default: none)
+  #   UBP_X700 (hevc_nvenc): hq, uhq, ... (default: uhq)
+  # videotune: uhq
+
+# Optional. Where the episodes were taken from, such as a disc or a release. The first
+# episode of each source is test encoded to learn how well that source compresses, so
+# split up episodes that look very different. Without this they all share one source.
+# sources:
+#   - name: "Season 1 Blu-ray"  # required, any name you like
+#   - name: "Season 2 WEB-DL"
+
 episodes:
+    # --- Required ---
+
+    # Episode number, a whole number without quotes. Has to be unique
   - ep_num: 1
-    # single quote ' must be used if using windows' \ directory delimiter
+
+    # File to take the video from
     vid_src: "/video/path.mkv"
-    aud_track: 0
-    sub_track: 2
+
+    # --- Optional ---
+
+    # Used in the output filename. Defaults to "Episode <ep_num>"
     name: "Episode 1"
+
+    # Which of the `sources` above this is from. Defaults to the first one
+    # source: "Season 1 Blu-ray"
+
+    # File to take the audio from. Defaults to vid_src
+    # aud_src: "/audio/path.mka"
+
+    # Audio track to use from aud_src. Tracks are counted from 0 and separately for each
+    # type, so 0 is the first audio track (default)
+    aud_track: 0
+
+    # File to take the subtitles from, either a video or a subtitle file. Defaults to vid_src
+    # sub_src: "/subtitle/path.srt"
+
+    # Subtitle track to use from sub_src, counted from 0 (default). Has to be text (SRT,
+    # ASS, ...), as image subtitles (PGS, VobSub) aren't supported. When `hardsub` is
+    # false this is converted to SRT, which loses any ASS styling
+    sub_track: 2
+
+    # Burn in a second subtitle track, such as forced subtitles for foreign dialogue, and
+    # still include sub_track as normal. Only used when `hardsub` is false. Setting either
+    # of these turns it on, the other then defaults to vid_src or track 0
+    # hardsub_src: "/subtitle/forced.ass"
+    # hardsub_track: 0
 
   - ep_num: 2
     vid_src: "/video/path.mkv"

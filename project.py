@@ -121,7 +121,7 @@ class Project:
         path = Path(path)
         if not path.exists():
             print(f"Defined {label} directory doesn't exist. Creating...")
-            path.mkdir()
+            path.mkdir(parents=True)
         return path
 
     def set_work_dir(self, workdir):
@@ -299,6 +299,24 @@ class Project:
             info = MediaInfo.parse(src)
         return src, info
 
+    def _check_track_numbers(self):
+        """Raise a PipelineError listing every track option that asks for a track its
+        file doesn't have."""
+        problems = []
+        for e in self.episodes:
+            wanted = [("aud_track", e.aud_track, e.audio_info.audio_tracks, "audio", e.aud_src)]
+            # Having no subtitles at all is fine. Burning in an .srt uses the whole file,
+            # so the track number doesn't matter there
+            if e.sub_info.text_tracks and not (self.hardsub_all and e.sub_src.suffix.lower() == ".srt"):
+                wanted.append(("sub_track", e.sub_track, e.sub_info.text_tracks, "subtitle", e.sub_src))
+            if e.hardsub_src and not self.hardsub_all and e.hardsub_src.suffix.lower() != ".srt":
+                wanted.append(("hardsub_track", e.hardsub_track, e.hardsub_info.text_tracks, "subtitle", e.hardsub_src))
+            problems += [f"episode {e.ep_num}: {option} is {track}, but {src} has {len(tracks)} {kind} track(s)"
+                         for option, track, tracks, kind, src in wanted if track >= len(tracks)]
+        if problems:
+            raise PipelineError("\n".join(["Some tracks don't exist (they're counted from 0):",
+                                           *(f"  - {p}" for p in problems)]))
+
     def scan_episodes(self):
         #self.total_duration = 0
         # Loop through the eps and gather MediaInfo
@@ -339,6 +357,7 @@ class Project:
                 
                 
         print("Scanned all files")
+        self._check_track_numbers()
 
         if self.hdr:
             # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on

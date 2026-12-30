@@ -39,11 +39,41 @@ def test_separate_files_are_each_scanned(make_project, media):
     ({"hardsub_src": "video.mkv"}, 0),
     ({"hardsub_src": "video.mkv", "hardsub_track": 1}, 1),
 ])
-def test_either_hardsub_option_enables_it(make_project, options, track):
+def test_either_hardsub_option_enables_it(make_project, media, options, track):
+    media["video.mkv"] = media_info(text_tracks=[text()] * 3)
     ep = scanned(make_project(options))
     assert ep.hardsub_src == ep.vid_src
     assert ep.hardsub_info is ep.media_info
     assert ep.hardsub_track == track
+
+
+@pytest.mark.parametrize("episode, settings, problem", [
+    ({"aud_track": 1}, {}, "aud_track is 1, but video.mkv has 1 audio"),
+    ({"sub_track": 2}, {}, "sub_track is 2, but video.mkv has 2 subtitle"),
+    ({"sub_track": 2}, {"hardsub_all": True}, "sub_track is 2, but video.mkv has 2 subtitle"),
+    ({"hardsub_track": 2}, {}, "hardsub_track is 2, but video.mkv has 2 subtitle"),
+    ({"hardsub_track": 2}, {"hardsub_all": True}, None), # not used
+    ({"hardsub_src": "forced.srt", "hardsub_track": 2}, {}, None), # there's only one to use
+    ({"sub_src": "forced.srt", "sub_track": 2}, {"hardsub_all": True}, None),
+    ({"sub_src": "none.mkv", "sub_track": 2}, {}, None), # an episode doesn't need subtitles
+])
+def test_track_numbers_are_checked(make_project, media, episode, settings, problem):
+    media["video.mkv"] = media_info(text_tracks=[text(), text()])
+    media["forced.srt"] = media_info(text_tracks=[text()])
+    proj = make_project(episode, **settings)
+    if problem is None:
+        proj.scan_episodes()
+    else:
+        with pytest.raises(PipelineError, match=f"episode 1: {problem}"):
+            proj.scan_episodes()
+
+
+@pytest.mark.parametrize("streamorder, expected", [("2", 2), ("0-2", 2), (None, 0)]) # .mkv, .ts and .srt
+def test_track_ids_are_positions_in_the_file(make_project, media, streamorder, expected):
+    tracks = [text(), text()]
+    tracks[1].streamorder = streamorder
+    media["video.mkv"] = media_info(text_tracks=tracks)
+    assert scanned(make_project({"sub_track": 1})).get_sub_tracknum_absolute() == expected
 
 
 def test_video_flags(make_project, media):
@@ -248,8 +278,8 @@ def test_models_saved_with_a_linear_fit_are_refitted():
 # --- setup -----------------------------------------------------------------
 
 def test_directories_are_created(make_project):
-    make_project()
-    assert all(Path(d).is_dir() for d in ("work", "out", "fonts"))
+    make_project().set_work_dir("nested/work")
+    assert all(Path(d).is_dir() for d in ("work", "out", "fonts", "nested/work"))
 
 
 def test_fonts_dir_cannot_be_the_work_dir(make_project):

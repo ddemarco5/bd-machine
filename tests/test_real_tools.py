@@ -118,6 +118,26 @@ episodes:
     assert build_project_from_yaml("show.yaml", ui_manager=PlainUI()).project_state is proj.state.DONE
 
 
+@pytest.mark.parametrize("name, order", [("vsa.mkv", "vsa"), ("asv.mp4", "asv"), ("av.ts", "av")])
+def test_muxing_finds_tracks_in_any_order(clips, name, order):
+    inputs = {"v": ("0:v", "libx264"), "a": ("0:a", "ac3"), "s": ("1:s", "mov_text" if name.endswith("mp4") else "srt")}
+    ffmpeg("-i", clips / "sdr.mkv", "-i", clips / "full.srt", *(arg for kind in order for arg in ("-map", inputs[kind][0])),
+           *(arg for kind in order for arg in (f"-c:{kind}", inputs[kind][1])), name)
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}}
+episodes: [{{ep_num: 1, vid_src: {name}}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_episodes()
+    proj.process_audio()
+    proj.extract_subs_and_fonts()
+    [ep] = proj.episodes
+    ep.vid_enc = clips / "sdr.mkv" # only its video is used
+    proj.finalize_episode(ep)
+    info = MediaInfo.parse(ep.final)
+    assert (len(info.video_tracks), len(info.audio_tracks), len(info.text_tracks)) == (1, 1, int("s" in order))
+
+
 def test_hdr_project_keeps_its_metadata(clips):
     if not works("-c:v", "hevc_nvenc"):
         pytest.skip("can't encode with hevc_nvenc here")
