@@ -22,7 +22,6 @@ import time
 from collections import deque
 from blessed import Terminal
 
-import episode as ep
 from runner import Progress
 
 
@@ -74,7 +73,7 @@ class PlainUI:
     def update_encode_stats(self, progress: Progress | None, duration_ms: float = 0):
         pass
 
-    def update_episode(self, ep: ep.Episode, total: int = 0):
+    def update_task(self, name: str, number: int, total: int):
         pass
 
     def update_episode_progress(self, percent: float):
@@ -109,7 +108,7 @@ class PlainUI:
 
 class UIManager(PlainUI):
     BOTTOM_ROWS = 5         # separator + status + episode bar + overall bar + history bar
-    LABEL_W = 12            # fixed left-column width so bars line up
+    LABEL_W = 13            # fixed left-column width so bars line up
     DETAILS_W = 24          # fixed right-column width so bars don't move as times change
     BAR_CHAR = '█'
     FILL_FG = (180, 180, 180)   # light grey for filled portion
@@ -140,6 +139,7 @@ class UIManager(PlainUI):
         self._asking = False
         self._ep_text = "No episode"
         self._ep_pct = 0.0
+        self._ep_done = 0.0     # the furthest that got during this episode
         self._ov_current = 0    # finished episodes
         self._ov_total = 0
         self._running = False
@@ -374,10 +374,12 @@ class UIManager(PlainUI):
         return left + self.term.rjust(right, w - self.term.length(left))
 
     def _overall_pct(self):
-        """How much of the pass is done, including the current episode."""
+        """How much of the pass is done, including the current episode. An episode's
+        bar starts over for its muxing, which is too short to count separately.
+        """
         if self._ov_total <= 0:
             return 0.0
-        return min(100.0, (self._ov_current * 100 + self._ep_pct) / self._ov_total)
+        return min(100.0, (self._ov_current * 100 + self._ep_done) / self._ov_total)
 
     def _panel_rows(self, w):
         """The rows of the panel, none of them wider than `w`."""
@@ -461,15 +463,17 @@ class UIManager(PlainUI):
             self._duration_ms = duration_ms
             self._refresh_panel()
 
-    def update_episode(self, ep: ep.Episode, total: int = 0):
+    def update_task(self, name: str, number: int, total: int):
+        """Name what the episode's progress bar is for, and start it from 0."""
         with self._lock:
-            # self._ep_text = f"Ep {number}/{total} - {name}" if number and total else name
-            self._ep_text = f"Ep {ep.ep_num}/{total}" if ep and total else f"Ep {ep.ep_num}"
+            self._ep_text = f"{name} {number}/{total}"
+            self._ep_pct = 0.0
             self._refresh_panel()
 
     def update_episode_progress(self, percent: float):
         with self._lock:
             self._ep_pct = max(0.0, min(100.0, percent))
+            self._ep_done = max(self._ep_done, self._ep_pct)
             self._refresh_panel()
 
     def update_overall_progress(self, current: int, total: int, later_ms: float = 0):
@@ -479,7 +483,7 @@ class UIManager(PlainUI):
             self._ov_current, self._ov_total = current, total
             if current < total:
                 # On to the next episode, so don't count the last one's progress towards it
-                self._ep_pct = 0.0
+                self._ep_pct = self._ep_done = 0.0
             self._refresh_panel()
 
     def update_pass(self, number: int):

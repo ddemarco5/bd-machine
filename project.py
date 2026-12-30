@@ -380,6 +380,7 @@ class Project:
             if e.subs_extracted:
                 print(f"Episode {e.ep_num}'s subs and fonts have already been extracted")
                 continue
+            self.ui.update_task("Subs", e.ep_num, len(self.episodes))
             has_subs = bool(e.sub_info and e.sub_info.text_tracks)
             if not has_subs:
                 print(f"Episode {e.ep_num} does not have a sub track")
@@ -491,7 +492,7 @@ class Project:
             print(f"Encoded video file found at {ep.vid_enc}, skipping...")
             return
         print(f"Encoding video {ep.ep_num} - {ep.ep_name}")
-        self.ui.update_episode(ep, len(self.episodes))
+        self.ui.update_task("Ep", ep.ep_num, len(self.episodes))
         self.ui.update_status(f"Encoding video with {self._rate_str(crf)}")
         ep.vid_enc = self._run_encode(ep, crf, self.workdir)
 
@@ -500,6 +501,8 @@ class Project:
         self.save()
         
     def finalize_episode(self, ep: Episode):
+        self.ui.update_task("Mux", ep.ep_num, len(self.episodes))
+        self.ui.update_status(f"Muxing {ep.ep_name}")
         ep.final = mux_mkv(ep, self.outputdir, ui_manager=self.ui, hardsub_global=self.hardsub_all)
         print(f"Marked episode {ep.ep_name} as finalized")
         self.save()
@@ -529,16 +532,17 @@ class Project:
         
         print(f"Need to profile {len(profile_eps)} episodes from {len(self.sources)} sources.")
         
+        point = 0
         for ep in profile_eps:
             for crf in crfs:
+                point += 1
             # while self.current_crf <= range_hi:
                 if crf in ep.source.model.crf_data:
                     print(f"We've previously profiled point {crf}, skipping")
                     continue
                 print(f"Profiling video with crf: {crf}")
                 self.ui.update_status(f"Profiling video with crf: {crf}")
-                # pass stepsize here to record how many crf steps we are about to profile
-                self.ui.update_episode(ep, stepsize)
+                self.ui.update_task("Profile", point, len(profile_eps) * len(crfs))
                 result = self._run_encode(ep, crf, workpath,
                             #start_time=300, # start after openings
                             stop_time="01:00:00")
@@ -583,6 +587,7 @@ class Project:
             if supported and not self.encode_aud:
                 if audformat == "DTS" and audformat_other != "DTS":
                     print(f"Fancy DTS \"{audformat_other}\" detected, extracting elementary DTS")
+                    self.ui.update_task("Audio", e.ep_num, len(self.episodes))
                     self.ui.update_status(f"Extracting DTS for episode {e.ep_num}")
                     e.aud_enc = extract_elementary_dts_audio(e,
                         out_path=self.workdir,
@@ -598,6 +603,7 @@ class Project:
                 else:
                     print(f"{audformat} isn't in the list of supported codecs, {self.profile.supported_audio_codecs}")
                 print(f"Encoding episode {e.ep_num} audio")
+                self.ui.update_task("Audio", e.ep_num, len(self.episodes))
                 self.ui.update_status(f"Encoding audio for episode {e.ep_num}")
                 # save audio file to episode class
                 e.aud_enc = encode_audio(e,

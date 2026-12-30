@@ -8,8 +8,8 @@ from runner import FFMPEG_PROGRESS_ARGS, run_tool
 from ui import UIManager
 
 
-def _run(command, ui_manager: UIManager, task: str, on_progress=None, warning_code=None) -> None:
-    """Run `command`, showing its output in the UI.
+def _run(command, ui_manager: UIManager, task: str, on_line=None, on_progress=None, warning_code=None) -> None:
+    """Run `command`, showing its output in the UI (or passing each line to `on_line`).
 
     Raises PipelineError if it fails. `task` says what we were doing, for that
     message. `warning_code` is an exit code that means it worked, with warnings.
@@ -17,7 +17,7 @@ def _run(command, ui_manager: UIManager, task: str, on_progress=None, warning_co
     str_command = [str(c) for c in command]
     tool = str_command[0]
     try:
-        result = run_tool(str_command, ui_manager.log, on_progress)
+        result = run_tool(str_command, on_line or ui_manager.log, on_progress)
     except FileNotFoundError as e:
         raise PipelineError(f"{task} failed: couldn't find {tool}, is it installed and on the PATH?") from e
     if result == 0:
@@ -54,9 +54,21 @@ def _run_ffmpeg(command, ui_manager: UIManager, task: str, duration_ms: float = 
     finally:
         ui_manager.update_encode_stats(None)
 
-def _run_mkvtool(command, ui_manager: UIManager, task: str) -> None:
-    """Run an MKVToolNix command, which exit 1 for "finished, with warnings"."""
-    _run(command, ui_manager, task, warning_code=1)
+# "Progress: 47%", in whichever language MKVToolNix is using
+MKVTOOL_PROGRESS = re.compile(r"\D*(\d{1,3})\s*%")
+
+def _run_mkvtool(command, ui_manager: UIManager, task: str, show_progress=True) -> None:
+    """Run an MKVToolNix command, which exit 1 for "finished, with warnings". Its
+    progress moves the episode's progress bar, unless `show_progress` is off.
+    """
+    def show_line(line):
+        match = MKVTOOL_PROGRESS.fullmatch(line)
+        if not match:
+            ui_manager.log(line)
+        elif show_progress:
+            ui_manager.update_episode_progress(float(match[1]))
+
+    _run(command, ui_manager, task, on_line=show_line, warning_code=1)
 
 def _escape_filter_path(path) -> str:
     """Escape a path for use as an option value inside an ffmpeg filtergraph.
@@ -82,14 +94,15 @@ def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
         "-map", "a:" + str(episode.aud_track),
         "-map_metadata", "-1",
     ], out_path / filename)
-    _run_ffmpeg(command, ui_manager, f"Encoding audio for episode {episode.ep_num}")
+    _run_ffmpeg(command, ui_manager, f"Encoding audio for episode {episode.ep_num}", episode.duration_src)
     # ffmpeg aac bug, stream size isn't correctly written to output file.
     # we need to run mkvpropedit to manually correct this.
     # This is safe to do blindly because the tool is included with mkvtoolsnix
     command = ["mkvpropedit",
                (out_path / filename).absolute(),
                "--add-track-statistics-tags"]
-    _run_mkvtool(command, ui_manager, f"Tagging audio for episode {episode.ep_num}")
+    # This follows straight after the encode, so leave the bar where it ended
+    _run_mkvtool(command, ui_manager, f"Tagging audio for episode {episode.ep_num}", show_progress=False)
     return out_path / filename
 
 def extract_elementary_dts_audio(episode, out_path, ui_manager: UIManager) -> Path:
@@ -100,7 +113,7 @@ def extract_elementary_dts_audio(episode, out_path, ui_manager: UIManager) -> Pa
         "-c:a", "copy",
         "-bsf:a", "dca_core",
     ], out_path / filename)
-    _run_ffmpeg(command, ui_manager, f"Extracting DTS audio for episode {episode.ep_num}")
+    _run_ffmpeg(command, ui_manager, f"Extracting DTS audio for episode {episode.ep_num}", episode.duration_src)
     return out_path / filename
 
 # Everything describing an HDR picture that ffmpeg carries along with each frame

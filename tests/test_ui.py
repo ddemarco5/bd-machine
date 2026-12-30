@@ -83,6 +83,26 @@ def test_overall_moves_with_the_current_episode(panel):
     assert overall() == 0
 
 
+def test_overall_does_not_go_back_for_the_muxing(panel):
+    manager = panel(120)
+    manager.update_overall_progress(0, 2)
+    seen = []
+    for task in ("Ep", "Mux"):
+        manager.update_task(task, 1, 2)
+        for percent in (0, 50, 100):
+            manager.update_episode_progress(percent)
+            seen.append(round(manager._overall_pct()))
+    assert seen == [0, 25, 50, 50, 50, 50]
+
+
+def test_a_new_task_starts_from_nothing_and_its_name_fits(panel):
+    manager = panel(120)
+    manager.update_episode_progress(100)
+    manager.update_task("Profile", 2, 4)
+    assert rows(manager)[2].startswith("Profile 2/4: [")
+    assert "]   0%" in rows(manager)[2]
+
+
 def test_everything_is_full_once_complete(panel):
     manager = panel(120)
     manager.update_episode_progress(100)

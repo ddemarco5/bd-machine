@@ -53,6 +53,35 @@ def test_mkvtoolnix_warnings_are_not_failures(tools):
         commands._run_mkvtool(["mkvmerge"], MagicMock(), "Muxing")
 
 
+@pytest.mark.parametrize("show_progress, moves", [(True, [call(0.0), call(47.0)]), (False, [])])
+def test_mkvtoolnix_progress_moves_the_bar_instead_of_the_log(monkeypatch, show_progress, moves):
+    def run_tool(command, on_line, on_progress=None):
+        for line in ("Progress: 0%", "Fortschritt: 47%", "The file is 100% fine", "Done."):
+            on_line(line)
+        return 0
+    monkeypatch.setattr(commands, "run_tool", run_tool)
+    shown = MagicMock()
+    commands._run_mkvtool(["mkvmerge"], shown, "Muxing", show_progress=show_progress)
+    assert shown.update_episode_progress.call_args_list == moves
+    assert [c.args[0] for c in shown.log.call_args_list] == ["The file is 100% fine", "Done."]
+
+
+@pytest.mark.parametrize("process", [
+    lambda ep, ui: commands.encode_audio(ep, Path("work"), constants.UBP_X700, ui),
+    lambda ep, ui: commands.extract_elementary_dts_audio(ep, Path("work"), ui)])
+def test_audio_moves_the_bar(monkeypatch, process):
+    def run_tool(command, on_line, on_progress=None):
+        if on_progress:
+            on_progress(Progress(position_ms=500))
+        else:
+            on_line("Progress: 0%") # tagging the encoded file, which shouldn't start the bar over
+        return 0
+    monkeypatch.setattr(commands, "run_tool", run_tool)
+    shown = MagicMock()
+    process(SimpleNamespace(ep_num=1, aud_src=Path("audio.mka"), aud_track=0, duration_src=1000.0), shown)
+    assert shown.update_episode_progress.call_args_list == [call(0.0), call(50.0)]
+
+
 def test_exit_code_1_from_ffmpeg_is_a_failure(tools):
     tools.exit_codes["ffmpeg"] = 1
     with pytest.raises(PipelineError):
