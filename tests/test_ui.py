@@ -6,10 +6,11 @@ import pytest
 from blessed import Terminal
 
 import ui
+from runner import Progress
 from ui import PlainUI, UIManager, create_ui
-from ui_redirector import FFmpegOutputHandler, PrintRedirector
+from ui_redirector import PrintRedirector
 
-STATS = "frame=145000 fps= 61 q=25.0 size=9000000KiB time=01:40:00.00 bitrate=18397.9kbits/s speed=2.54x"
+STATS = Progress(position_ms=6_005_000, frame=145000, fps=61.2, bitrate_kbps=18397.9, speed=2.54)
 
 
 @pytest.fixture
@@ -29,12 +30,35 @@ def panel(monkeypatch):
 @pytest.mark.parametrize("status", ["Encoding", "進撃の巨人 " * 20])
 def test_panel_rows_never_wrap(panel, width, status):
     manager = panel(width)
-    FFmpegOutputHandler(manager)._handle_line(STATS)
+    manager.update_encode_stats(STATS)
     manager.update_status(status)
     manager.append_history(-0.05)
     rows = manager._panel_rows(width)
     assert len(rows) == manager.BOTTOM_ROWS
     assert max(manager.term.length(row) for row in rows) <= width
+
+
+def test_stats_columns_keep_their_width(panel):
+    manager = panel(120)
+    manager.update_encode_stats(STATS)
+    text = manager.term.strip_seqs(manager._status_row(120))
+    for expected in ("frame 145000", " 61 fps", "18397.9 kbits/s", "t=01:40:05", "2.54x"):
+        assert expected in text
+    width = manager.term.length(manager._stats_text())
+    manager.update_encode_stats(Progress()) # nothing known yet
+    assert manager.term.length(manager._stats_text()) == width
+
+
+def test_every_update_is_a_single_synchronized_write(panel):
+    manager = panel(80)
+    manager._running = True
+    writes = []
+    manager._write = writes.append
+    manager.log("hello")
+    manager.update_status("Encoding")
+    manager._on_resize()
+    assert len(writes) == 3
+    assert all(w.startswith(manager.SYNC_START) and w.endswith(manager.SYNC_END) for w in writes)
 
 
 @pytest.mark.parametrize("line, rows", [("", 1), ("a" * 10, 1), ("a" * 11, 2), ("進" * 5, 2), ("進" * 10, 3)])
@@ -76,9 +100,8 @@ def test_plain_output_has_only_the_log(monkeypatch):
     with PlainUI() as plain:
         plain.update_status("Encoding")
         plain.update_overall_progress(1, 2)
-        handler = FFmpegOutputHandler(plain, 1000)
-        handler._handle_line(STATS)
-        handler._handle_line("\x1b[31m進撃の巨人\x1b[0m")
+        plain.update_encode_stats(STATS)
+        plain.log("\x1b[31m進撃の巨人\x1b[0m")
     assert raw.getvalue().decode("utf-8").split() == ["進撃の巨人"]
 
 

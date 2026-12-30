@@ -22,6 +22,7 @@ from collections import deque
 from blessed import Terminal
 
 import episode as ep
+from runner import Progress
 
 
 def create_ui():
@@ -63,7 +64,7 @@ class PlainUI:
     def update_status(self, text: str):
         pass
 
-    def update_ffmpeg_status(self, text: str):
+    def update_encode_stats(self, progress: Progress | None):
         pass
 
     def update_episode(self, ep: ep.Episode, total: int = 0):
@@ -97,13 +98,20 @@ class UIManager(PlainUI):
     HIST_SAT_CAP = 0.25     # |percent_off| at which block colour is fully saturated
     LOG_GREY = (170, 170, 170)  # rgb for scrollback text colour
     DIV_CHAR = '━'          # heavy horizontal box-drawing char
+    # Subtle grey-gradient background per encode stat (xterm 256-color indices).
+    # Picked as a gentle ramp down from the center; tweak to taste.
+    STATS_BG = (234, 236, 234, 236, 234)
+    # Terminals that know these show everything in between at once, so it can't flicker.
+    # The rest ignore them. (blessed's synchronized_output() asks the terminal if it does
+    # on every use, which waits for and reads from the keyboard.)
+    SYNC_START, SYNC_END = "\x1b[?2026h", "\x1b[?2026l"
 
     def __init__(self):
         super().__init__()
         self.term = Terminal()
         self._lock = threading.RLock()
         self._status = "Initializing..."
-        self._ffmpeg = ""
+        self._stats = None      # Progress of the running ffmpeg
         self._ep_text = "No episode"
         self._ep_pct = 0.0
         self._ov_pct = 0.0
@@ -129,10 +137,8 @@ class UIManager(PlainUI):
     def start(self):
         self._running = True
         self._size = (self.term.width, self.term.height)
-        self._write(self.term.hide_cursor + self.term.clear)
-        self._set_scroll_region()
-        self._draw_panel()
-        self._park_cursor()
+        self._paint(self.term.hide_cursor, self.term.clear, self._scroll_region(),
+                    self._panel(), self._park_cursor())
         # Start cross-platform resize watcher (polls terminal size).
         self._resize_stop.clear()
         self._resize_thread = threading.Thread(
@@ -149,7 +155,7 @@ class UIManager(PlainUI):
             self._resize_thread.join(timeout=1.0)
         self._resize_thread = None
         # Reset scroll region, restore cursor, move below UI.
-        self._write("\x1b[r" + self.term.normal_cursor
+        self._write(self._full_scroll_region() + self.term.normal_cursor
                     + self.term.move_xy(0, self.term.height - 1) + "\n")
 
     # ---- geometry -----------------------------------------------------
@@ -158,14 +164,16 @@ class UIManager(PlainUI):
         """0-indexed last row of the scrolling region."""
         return self.term.height - self.BOTTOM_ROWS - 1
 
-    def _set_scroll_region(self):
-        # DECSTBM is 1-indexed, inclusive: top..bot.
-        top = 1
-        bot = self.term.height - self.BOTTOM_ROWS
-        self._write(f"\x1b[{top};{bot}r")
+    # Like everything below that draws, these return what to write, for _paint()
+
+    def _scroll_region(self):
+        return self.term.change_scroll_region(0, self._scroll_bot_row())
+
+    def _full_scroll_region(self):
+        return self.term.change_scroll_region(0, self.term.height - 1)
 
     def _park_cursor(self):
-        self._write(self.term.move_xy(0, self._scroll_bot_row()))
+        return self.term.move_xy(0, self._scroll_bot_row())
 
     def _watch_resize(self):
         """Poll terminal size; on change, re-flow the UI.
@@ -192,11 +200,8 @@ class UIManager(PlainUI):
             # replay the tail of the scrollback buffer into it, and redraw
             # the bottom panel.
             self._divider_cache = ("", 0)  # width changed; rebuild on demand
-            self._write("\x1b[r" + self.term.clear)
-            self._set_scroll_region()
-            self._replay_scrollback()
-            self._draw_panel()
-            self._park_cursor()
+            self._paint(self._full_scroll_region(), self.term.clear, self._scroll_region(),
+                        self._replay_scrollback(), self._panel(), self._park_cursor())
 
     def _visual_rows(self, line, w):
         """The most rows `line` can occupy after terminal autowrap at width `w`."""
@@ -218,7 +223,7 @@ class UIManager(PlainUI):
         w = self.term.width
         region_h = self._scroll_bot_row() + 1  # rows 0.._scroll_bot_row inclusive
         if region_h <= 0:
-            return
+            return ""
         # Walk scrollback from newest to oldest, accumulating whole lines
         # whose combined visual rows fit in the region.
         selected = []
@@ -237,8 +242,7 @@ class UIManager(PlainUI):
             out.append(self.term.move_xy(0, row)
                        + self.term.clear_eol + self._style_log(line))
             row += n
-        if out:
-            self._write("".join(out))
+        return "".join(out)
 
     # ---- drawing ------------------------------------------------------
 
@@ -292,15 +296,30 @@ class UIManager(PlainUI):
         text = text[:self.LABEL_W - 1]
         return f"{text:<{self.LABEL_W}}"
 
-    def _compose_status_row(self, w):
-        """`Status: <left text>          <ffmpeg stats right-justified>`"""
+    def _stats_text(self):
+        """The encode stats, in fixed-width columns so they don't jitter."""
+        def show(value, fmt):
+            return "-" if value is None else format(value, fmt)
+        p = self._stats
+        minutes, seconds = divmod(int(p.position_ms / 1000), 60)
+        cells = (
+            f"frame {show(p.frame, ''):>6}",
+            f"{show(p.fps, '.0f'):>3} fps",
+            f"{show(p.bitrate_kbps, '.1f'):>7} kbits/s",
+            f"t={minutes // 60:02}:{minutes % 60:02}:{seconds:02}",
+            f"{show(p.speed, '.2f'):>5}x",
+        )
+        return "".join(self.term.on_color(bg)(f" {cell} ") for bg, cell in zip(self.STATS_BG, cells))
+
+    def _status_row(self, w):
+        """`Status: <left text>          <encode stats right-justified>`"""
         left = self._label("Status:") + self._status
-        if not self._ffmpeg:
+        if self._stats is None:
             return left
+        right = self._stats_text()
         # Use visible length (term.length ignores ANSI styling codes).
-        right_w = self.term.length(self._ffmpeg)
-        left = self.term.truncate(left, max(0, w - right_w - 1))
-        return left + self.term.rjust(self._ffmpeg, w - self.term.length(left))
+        left = self.term.truncate(left, max(0, w - self.term.length(right) - 1))
+        return left + self.term.rjust(right, w - self.term.length(left))
 
     def _panel_rows(self, w):
         """The rows of the panel, none of them wider than `w`."""
@@ -311,7 +330,7 @@ class UIManager(PlainUI):
         ov_bar_w = max(3, w - fixed - len(ov_suffix))
         rows = [
             self._divider(w),
-            self._compose_status_row(w),
+            self._status_row(w),
             self._label(self._ep_text + ":") + self._bar(self._ep_pct, ov_bar_w),
             self._label("Overall:") + self._bar(self._ov_pct, ov_bar_w) + ov_suffix,
             self._label("History:") + self._history_bar(ov_bar_w),
@@ -319,16 +338,18 @@ class UIManager(PlainUI):
         # A row that's too wide would wrap, and scroll or overwrite the others
         return [self.term.truncate(row, w) for row in rows]
 
-    def _draw_panel(self):
+    def _panel(self):
         sep = self.term.height - self.BOTTOM_ROWS   # 0-indexed separator row
-        out = "".join(self.term.move_xy(0, r) + self.term.clear_eol + s
-                      for r, s in enumerate(self._panel_rows(self.term.width), start=sep))
-        self._write(out)
+        return "".join(self.term.move_xy(0, r) + self.term.clear_eol + s
+                       for r, s in enumerate(self._panel_rows(self.term.width), start=sep))
+
+    def _paint(self, *parts):
+        """Write all of `parts` as a single update of the screen."""
+        self._write(self.SYNC_START + "".join(parts) + self.SYNC_END)
 
     def _refresh_panel(self):
         if self._running:
-            self._draw_panel()
-            self._park_cursor()
+            self._paint(self._panel(), self._park_cursor())
 
     # ---- public API ---------------------------------------------------
 
@@ -348,11 +369,8 @@ class UIManager(PlainUI):
             # combined with the DECSTBM scroll region handles long lines
             # natively, so copy/paste keeps them as a single line.
             bot = self._scroll_bot_row()
-            self._write(self.term.move_xy(0, bot)
-                        + "\n"
-                        + self.term.move_xy(0, bot)
-                        + self.term.clear_eol
-                        + self._style_log(msg))
+            self._paint(self.term.move_xy(0, bot), "\n",
+                        self.term.move_xy(0, bot), self.term.clear_eol, self._style_log(msg))
 
     def ask(self, question: str) -> str:
         self.log(question)
@@ -364,10 +382,10 @@ class UIManager(PlainUI):
             self._status = text
             self._refresh_panel()
 
-    def update_ffmpeg_status(self, text: str):
-        """Set the right-justified ffmpeg stats text on the status row."""
+    def update_encode_stats(self, progress: Progress | None):
+        """Set the stats on the right of the status row, or None to clear them."""
         with self._lock:
-            self._ffmpeg = text
+            self._stats = progress
             self._refresh_panel()
 
     def update_episode(self, ep: ep.Episode, total: int = 0):

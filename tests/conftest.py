@@ -7,10 +7,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import commands
 import project as project_module
 from episode import Episode
 from project import Project
-from ui_redirector import FFmpegOutputHandler
 
 
 def audio(format="AC-3", other=None, profile=None):
@@ -67,7 +67,7 @@ def in_tmp_dir(tmp_path, monkeypatch):
 @pytest.fixture
 def tools(monkeypatch):
     fake = FakeTools()
-    monkeypatch.setattr(FFmpegOutputHandler, "run_command", lambda self, command, shell=False: fake.run(command))
+    monkeypatch.setattr(commands, "run_tool", lambda command, on_line, on_progress=None: fake.run(command))
     return fake
 
 

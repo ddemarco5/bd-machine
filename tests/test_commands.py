@@ -1,12 +1,14 @@
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
 
 import commands
 import constants
 from errors import PipelineError
+from runner import Progress
 
 X265 = replace(constants.UBP_X700, video_codec="libx265")
 
@@ -21,7 +23,7 @@ def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, episode
     ep = SimpleNamespace(**dict(ep_num=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, hdr=False,
                                 interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(episode))
     settings = dict(cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) | settings
-    out = commands.encode_video(ep, Path("work"), profile, crf, hardsub_all, Path("fonts"), None, **settings)
+    out = commands.encode_video(ep, Path("work"), profile, crf, hardsub_all, Path("fonts"), MagicMock(), **settings)
     command = tools.commands[-1]
     assert command[-1] == str(out.absolute())
     return command
@@ -38,17 +40,17 @@ def test_failure_names_the_task_tool_and_code(tools):
 def test_missing_tool_is_reported(monkeypatch):
     def not_found(*_, **__):
         raise FileNotFoundError
-    monkeypatch.setattr(commands.FFmpegOutputHandler, "run_command", not_found)
+    monkeypatch.setattr(commands, "run_tool", not_found)
     with pytest.raises(PipelineError, match="couldn't find mkvmerge"):
-        commands._run_mkvtool(["mkvmerge"], None, "Muxing")
+        commands._run_mkvtool(["mkvmerge"], MagicMock(), "Muxing")
 
 
 def test_mkvtoolnix_warnings_are_not_failures(tools):
     tools.exit_codes["mkvmerge"] = 1
-    commands._run_mkvtool(["mkvmerge"], None, "Muxing")
+    commands._run_mkvtool(["mkvmerge"], MagicMock(), "Muxing")
     tools.exit_codes["mkvmerge"] = 2
     with pytest.raises(PipelineError):
-        commands._run_mkvtool(["mkvmerge"], None, "Muxing")
+        commands._run_mkvtool(["mkvmerge"], MagicMock(), "Muxing")
 
 
 def test_exit_code_1_from_ffmpeg_is_a_failure(tools):
@@ -57,7 +59,32 @@ def test_exit_code_1_from_ffmpeg_is_a_failure(tools):
         encode(tools)
 
 
+def test_encoding_moves_the_bar_and_clears_its_stats(monkeypatch):
+    shown = MagicMock()
+    halfway = Progress(position_ms=500, fps=60.0)
+    monkeypatch.setattr(commands, "run_tool", lambda command, on_line, on_progress: on_progress(halfway) or 0)
+    commands._run_ffmpeg(["ffmpeg"], shown, "Encoding", duration_ms=1000)
+    assert shown.mock_calls == [call.update_episode_progress(0.0), call.update_encode_stats(halfway),
+                                call.update_episode_progress(50.0), call.update_encode_stats(None)]
+
+
+def test_stats_are_cleared_when_encoding_fails(monkeypatch):
+    shown = MagicMock()
+    monkeypatch.setattr(commands, "run_tool", lambda *_: 1)
+    with pytest.raises(PipelineError):
+        commands._run_ffmpeg(["ffmpeg"], shown, "Extracting")
+    # How long it takes is unknown, so it leaves the bar alone
+    assert shown.mock_calls == [call.update_encode_stats(None)]
+
+
 # --- encode_video ----------------------------------------------------------
+
+def test_ffmpeg_is_asked_for_its_progress(tools):
+    """Its output is read as progress, so without this the bar would silently stop moving."""
+    command = encode(tools)
+    assert option(command, "-progress") == "pipe:1"
+    assert "-nostats" in command
+
 
 @pytest.mark.parametrize("profile", [constants.UBP_X700, constants.BDP_S3700, X265])
 def test_ffmpeg_errors_are_shown(tools, profile):
@@ -157,7 +184,7 @@ def test_filter_paths_survive_ffmpegs_unescaping():
     (False, "timed text", "srt", "sub1.srt"), # not usable as its own file, so always converted
 ])
 def test_extract_subtitles(tools, to_srt, format, codec, name):
-    out = commands.extract_sub_track(Path("video.mkv"), 2, Path("work"), "sub1", None, to_srt, format)
+    out = commands.extract_sub_track(Path("video.mkv"), 2, Path("work"), "sub1", MagicMock(), to_srt, format)
     assert out == Path("work") / name
     assert option(tools.commands[0], "-c:s") == codec
     assert option(tools.commands[0], "-map") == "0:s:2"
@@ -165,7 +192,7 @@ def test_extract_subtitles(tools, to_srt, format, codec, name):
 
 def test_bitmap_subtitles_are_refused(tools):
     with pytest.raises(PipelineError, match="bitmap"):
-        commands.extract_sub_track(Path("video.mkv"), 0, Path("work"), "sub1", None, True, "pgs")
+        commands.extract_sub_track(Path("video.mkv"), 0, Path("work"), "sub1", MagicMock(), True, "pgs")
 
 
 # --- mux_mkv ---------------------------------------------------------------
@@ -175,7 +202,7 @@ def mux(tools, hardsub_global=False, **episode):
                                 sub_enc=Path("video.mkv"), hardsub_enc=None,
                                 get_vid_tracknum_absolute=lambda: 0, get_aud_tracknum_absolute=lambda: 1,
                                 get_sub_tracknum_absolute=lambda: 5) | episode)
-    return commands.mux_mkv(ep, Path("out"), None, hardsub_global), tools.commands[-1]
+    return commands.mux_mkv(ep, Path("out"), MagicMock(), hardsub_global), tools.commands[-1]
 
 
 def test_mux_sets_the_subtitle_language_on_the_chosen_track(tools):

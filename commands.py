@@ -4,21 +4,20 @@ from pathlib import Path
 
 import constants
 from errors import PipelineError
+from runner import FFMPEG_PROGRESS_ARGS, run_tool
 from ui import UIManager
-from ui_redirector import FFmpegOutputHandler
 
 
-def _run(command, ui_manager: UIManager, task: str, episode_duration_ms: float = 0, warning_code=None) -> None:
-    """Run `command` via FFmpegOutputHandler, streaming output to the UI.
+def _run(command, ui_manager: UIManager, task: str, on_progress=None, warning_code=None) -> None:
+    """Run `command`, showing its output in the UI.
 
     Raises PipelineError if it fails. `task` says what we were doing, for that
     message. `warning_code` is an exit code that means it worked, with warnings.
     """
     str_command = [str(c) for c in command]
     tool = str_command[0]
-    handler = FFmpegOutputHandler(ui_manager, episode_duration_ms=episode_duration_ms)
     try:
-        result = handler.run_command(str_command, shell=False)
+        result = run_tool(str_command, ui_manager.log, on_progress)
     except FileNotFoundError as e:
         raise PipelineError(f"{task} failed: couldn't find {tool}, is it installed and on the PATH?") from e
     if result == 0:
@@ -34,10 +33,26 @@ def _ffmpeg_command(infile, args, outfile, global_args=()) -> list:
             "-v", "error",
             "-hide_banner",
             *global_args,
-            "-stats",
+            *FFMPEG_PROGRESS_ARGS,
             "-i", infile.absolute(),
             *args,
             outfile.absolute()]
+
+def _run_ffmpeg(command, ui_manager: UIManager, task: str, duration_ms: float = 0) -> None:
+    """Run a command from _ffmpeg_command. `duration_ms` is how long its output will
+    be, leave it out to not move the episode's progress bar.
+    """
+    def show_progress(progress):
+        ui_manager.update_encode_stats(progress)
+        if duration_ms > 0:
+            ui_manager.update_episode_progress(min(100.0, progress.position_ms / duration_ms * 100))
+
+    if duration_ms > 0:
+        ui_manager.update_episode_progress(0.0)
+    try:
+        _run(command, ui_manager, task, on_progress=show_progress)
+    finally:
+        ui_manager.update_encode_stats(None)
 
 def _run_mkvtool(command, ui_manager: UIManager, task: str) -> None:
     """Run an MKVToolNix command, which exit 1 for "finished, with warnings"."""
@@ -67,7 +82,7 @@ def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
         "-map", "a:" + str(episode.aud_track),
         "-map_metadata", "-1",
     ], out_path / filename)
-    _run(command, ui_manager, f"Encoding audio for episode {episode.ep_num}")
+    _run_ffmpeg(command, ui_manager, f"Encoding audio for episode {episode.ep_num}")
     # ffmpeg aac bug, stream size isn't correctly written to output file.
     # we need to run mkvpropedit to manually correct this.
     # This is safe to do blindly because the tool is included with mkvtoolsnix
@@ -85,15 +100,15 @@ def extract_elementary_dts_audio(episode, out_path, ui_manager: UIManager) -> Pa
         "-c:a", "copy",
         "-bsf:a", "dca_core",
     ], out_path / filename)
-    _run(command, ui_manager, f"Extracting DTS audio for episode {episode.ep_num}")
+    _run_ffmpeg(command, ui_manager, f"Extracting DTS audio for episode {episode.ep_num}")
     return out_path / filename
 
-# The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
 # Everything describing an HDR picture that ffmpeg carries along with each frame
 HDR_SIDE_DATA = ("MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL", "DYNAMIC_HDR_PLUS", "DYNAMIC_HDR_VIVID",
                  "DOVI_RPU_BUFFER", "DOVI_METADATA", "AMBIENT_VIEWING_ENVIRONMENT")
 
 
+# The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
 def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, *,
                  cropstring, scalestring, videotune, keephdr, two_pass,
                  start_time=None, stop_time=None) -> Path:
@@ -242,8 +257,8 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         *extra_args,
     ], outfile, global_args=hwinit)
 
-    _run(command, ui_manager, f"Encoding video for episode {episode.ep_num}",
-         episode_duration_ms=episode.duration_src)
+    _run_ffmpeg(command, ui_manager, f"Encoding video for episode {episode.ep_num}",
+                duration_ms=episode.duration_src)
     return outfile
 
 def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager: UIManager):
@@ -282,7 +297,7 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
         "-map", "0:s:" + str(track),
         "-c:s", codec,
     ], outfile)
-    _run(command, ui_manager, f"Extracting {fmt or 'unknown'} subtitles to {outfile.name}")
+    _run_ffmpeg(command, ui_manager, f"Extracting {fmt or 'unknown'} subtitles to {outfile.name}")
     return outfile
 
 def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> Path:
