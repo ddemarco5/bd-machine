@@ -43,7 +43,7 @@ def _run_ffmpeg(command, ui_manager: UIManager, task: str, duration_ms: float = 
     be, leave it out to not move the episode's progress bar.
     """
     def show_progress(progress):
-        ui_manager.update_encode_stats(progress)
+        ui_manager.update_encode_stats(progress, duration_ms)
         if duration_ms > 0:
             ui_manager.update_episode_progress(min(100.0, progress.position_ms / duration_ms * 100))
 
@@ -257,8 +257,11 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         *extra_args,
     ], outfile, global_args=hwinit)
 
-    _run_ffmpeg(command, ui_manager, f"Encoding video for episode {episode.ep_num}",
-                duration_ms=episode.duration_src)
+    duration_ms = episode.duration_src
+    if stop_time and duration_ms:
+        hours, minutes, seconds = (float(part) for part in stop_time.split(":"))
+        duration_ms = min(duration_ms, (hours * 3600 + minutes * 60 + seconds) * 1000)
+    _run_ffmpeg(command, ui_manager, f"Encoding video for episode {episode.ep_num}", duration_ms)
     return outfile
 
 def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager: UIManager):

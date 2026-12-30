@@ -18,6 +18,7 @@ or progress updates, so full-screen repaints never occur.
 
 import sys
 import threading
+import time
 from collections import deque
 from blessed import Terminal
 
@@ -70,7 +71,7 @@ class PlainUI:
     def update_status(self, text: str):
         pass
 
-    def update_encode_stats(self, progress: Progress | None):
+    def update_encode_stats(self, progress: Progress | None, duration_ms: float = 0):
         pass
 
     def update_episode(self, ep: ep.Episode, total: int = 0):
@@ -79,7 +80,10 @@ class PlainUI:
     def update_episode_progress(self, percent: float):
         pass
 
-    def update_overall_progress(self, current: int, total: int):
+    def update_overall_progress(self, current: int, total: int, later_ms: float = 0):
+        pass
+
+    def update_pass(self, number: int):
         pass
 
     def append_history(self, percent_off: float):
@@ -106,6 +110,7 @@ class PlainUI:
 class UIManager(PlainUI):
     BOTTOM_ROWS = 5         # separator + status + episode bar + overall bar + history bar
     LABEL_W = 12            # fixed left-column width so bars line up
+    DETAILS_W = 24          # fixed right-column width so bars don't move as times change
     BAR_CHAR = '█'
     FILL_FG = (180, 180, 180)   # light grey for filled portion
     EMPTY_FG = (55, 55, 55)     # dim grey for unfilled portion
@@ -128,6 +133,11 @@ class UIManager(PlainUI):
         self._lock = threading.RLock()
         self._status = "Initializing..."
         self._stats = None      # Progress of the running ffmpeg
+        self._duration_ms = 0   # how long its output will be, 0 if unknown
+        self._later_ms = 0      # total duration of the episodes after this one
+        self._pass = None
+        self._started = time.monotonic()
+        self._asking = False
         self._ep_text = "No episode"
         self._ep_pct = 0.0
         self._ov_pct = 0.0
@@ -152,6 +162,7 @@ class UIManager(PlainUI):
 
     def start(self):
         self._running = True
+        self._started = time.monotonic()
         self._size = (self.term.width, self.term.height)
         self._paint(self.term.hide_cursor, self.term.clear, self._scroll_region(),
                     self._panel(), self._park_cursor())
@@ -192,14 +203,19 @@ class UIManager(PlainUI):
         return self.term.move_xy(0, self._scroll_bot_row())
 
     def _watch_resize(self):
-        """Poll terminal size; on change, re-flow the UI.
+        """Poll terminal size; on change, re-flow the UI. Also keeps the clock ticking.
 
         blessed's `notify_on_resize()` helper requires an input loop via
         `term.inkey()` which would consume keystrokes, so we poll instead.
         `term.width` / `term.height` delegate to `shutil.get_terminal_size()`,
         which works on both POSIX and Windows without SIGWINCH.
         """
+        shown = 0
         while not self._resize_stop.wait(0.2):
+            elapsed = int(self._elapsed())
+            if elapsed != shown:
+                shown = elapsed
+                self._tick()
             try:
                 size = (self.term.width, self.term.height)
             except Exception:
@@ -207,6 +223,15 @@ class UIManager(PlainUI):
             if size != self._size and size[0] > 0 and size[1] > 0:
                 self._size = size
                 self._on_resize()
+
+    def _elapsed(self):
+        return time.monotonic() - self._started
+
+    def _tick(self):
+        with self._lock:
+            # Drawing moves the cursor, which would be in the middle of what they're typing
+            if not self._asking:
+                self._refresh_panel()
 
     def _on_resize(self):
         if not self._running:
@@ -312,17 +337,28 @@ class UIManager(PlainUI):
         text = text[:self.LABEL_W - 1]
         return f"{text:<{self.LABEL_W}}"
 
+    @staticmethod
+    def _time(seconds):
+        minutes, seconds = divmod(int(seconds), 60)
+        return f"{minutes // 60}:{minutes % 60:02}:{seconds:02}"
+
+    def _times_left(self):
+        """How long this episode and this pass will still take, "" where we can't tell."""
+        if self._stats is None or not self._stats.speed or not self._duration_ms:
+            return "", ""
+        left = max(0.0, self._duration_ms - self._stats.position_ms)
+        return tuple(f"{self._time(ms / self._stats.speed / 1000)} left" for ms in (left, left + self._later_ms))
+
     def _stats_text(self):
         """The encode stats, in fixed-width columns so they don't jitter."""
         def show(value, fmt):
             return "-" if value is None else format(value, fmt)
         p = self._stats
-        minutes, seconds = divmod(int(p.position_ms / 1000), 60)
         cells = (
             f"frame {show(p.frame, ''):>6}",
             f"{show(p.fps, '.0f'):>3} fps",
             f"{show(p.bitrate_kbps, '.1f'):>7} kbits/s",
-            f"t={minutes // 60:02}:{minutes % 60:02}:{seconds:02}",
+            f"t={self._time(p.position_ms / 1000):>8}",
             f"{show(p.speed, '.2f'):>5}x",
         )
         return "".join(self.term.on_color(bg)(f" {cell} ") for bg, cell in zip(self.STATS_BG, cells))
@@ -339,17 +375,22 @@ class UIManager(PlainUI):
 
     def _panel_rows(self, w):
         """The rows of the panel, none of them wider than `w`."""
-        ov_suffix = f"  {self._ov_text}"
-        # Budget per row: LABEL_W + `[` + bar_w + `] NNN%` + suffix <= w
+        ep_left, pass_left = self._times_left()
+        elapsed = f"{self._time(self._elapsed())} elapsed"
+        # The right column. The pass only has a time left once there are episodes in it
+        ep_details = ep_left
+        ov_details = f"{self._ov_text}, {pass_left}" if pass_left and self._pass else self._ov_text
+        hist_details = f"Pass {self._pass}, {elapsed}" if self._pass else elapsed
+        details_w = max(self.DETAILS_W, len(ep_details), len(ov_details), len(hist_details))
+        # Budget per row: LABEL_W + `[` + bar_w + `] NNN%` + 2 spaces + details_w <= w
         # `[` + `] NNN%` contributes 7 visible chars.
-        fixed = self.LABEL_W + 7
-        ov_bar_w = max(3, w - fixed - len(ov_suffix))
+        bar_w = max(10, w - self.LABEL_W - 7 - 2 - details_w)
         rows = [
             self._divider(w),
             self._status_row(w),
-            self._label(self._ep_text + ":") + self._bar(self._ep_pct, ov_bar_w),
-            self._label("Overall:") + self._bar(self._ov_pct, ov_bar_w) + ov_suffix,
-            self._label("History:") + self._history_bar(ov_bar_w),
+            self._label(self._ep_text + ":") + self._bar(self._ep_pct, bar_w) + "  " + ep_details,
+            self._label("Overall:") + self._bar(self._ov_pct, bar_w) + "  " + ov_details,
+            self._label("History:") + self._history_bar(bar_w) + "  " + hist_details,
         ]
         # A row that's too wide would wrap, and scroll or overwrite the others
         return [self.term.truncate(row, w) for row in rows]
@@ -391,7 +432,11 @@ class UIManager(PlainUI):
 
     def ask(self, question: str) -> str:
         self.log(question)
-        return input()
+        self._asking = True
+        try:
+            return input()
+        finally:
+            self._asking = False
 
     def update_status(self, text: str):
         """Set the free-form left-side status text."""
@@ -399,10 +444,13 @@ class UIManager(PlainUI):
             self._status = text
             self._refresh_panel()
 
-    def update_encode_stats(self, progress: Progress | None):
-        """Set the stats on the right of the status row, or None to clear them."""
+    def update_encode_stats(self, progress: Progress | None, duration_ms: float = 0):
+        """Set the stats on the right of the status row, or None to clear them. The time
+        left is worked out from these and `duration_ms`, how long the output will be.
+        """
         with self._lock:
             self._stats = progress
+            self._duration_ms = duration_ms
             self._refresh_panel()
 
     def update_episode(self, ep: ep.Episode, total: int = 0):
@@ -416,14 +464,22 @@ class UIManager(PlainUI):
             self._ep_pct = max(0.0, min(100.0, percent))
             self._refresh_panel()
 
-    def update_overall_progress(self, current: int, total: int):
+    def update_overall_progress(self, current: int, total: int, later_ms: float = 0):
+        """`later_ms` is the duration of everything to encode after the current episode."""
         with self._lock:
+            self._later_ms = later_ms
             if total > 0:
                 self._ov_pct = current / total * 100
                 self._ov_text = f"{current}/{total}"
             else:
                 self._ov_pct = 0.0
                 self._ov_text = "0/0"
+            self._refresh_panel()
+
+    def update_pass(self, number: int):
+        """Set which attempt at filling the disc we're on, starting from 1."""
+        with self._lock:
+            self._pass = number
             self._refresh_panel()
 
     def append_history(self, percent_off: float):

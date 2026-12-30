@@ -64,7 +64,7 @@ def test_encoding_moves_the_bar_and_clears_its_stats(monkeypatch):
     halfway = Progress(position_ms=500, fps=60.0)
     monkeypatch.setattr(commands, "run_tool", lambda command, on_line, on_progress: on_progress(halfway) or 0)
     commands._run_ffmpeg(["ffmpeg"], shown, "Encoding", duration_ms=1000)
-    assert shown.mock_calls == [call.update_episode_progress(0.0), call.update_encode_stats(halfway),
+    assert shown.mock_calls == [call.update_episode_progress(0.0), call.update_encode_stats(halfway, 1000),
                                 call.update_episode_progress(50.0), call.update_encode_stats(None)]
 
 
@@ -152,6 +152,18 @@ def test_optional_settings(tools):
     assert option(command, "-r") == "24000/1001"
     assert option(command, "-tune") == "film"
     assert option(command, "-t") == "01:00:00"
+
+
+@pytest.mark.parametrize("episode_ms, stop_time, expected", [
+    (7_200_000, None, 7_200_000),
+    (7_200_000, "01:00:00", 3_600_000), # profiling only encodes the start
+    (1_200_000, "01:00:00", 1_200_000),
+])
+def test_progress_is_measured_against_what_we_encode(monkeypatch, tools, episode_ms, stop_time, expected):
+    seen = []
+    monkeypatch.setattr(commands, "_run_ffmpeg", lambda command, ui, task, duration_ms: seen.append(duration_ms) or tools.run([str(c) for c in command]))
+    encode(tools, episode={"duration_src": episode_ms}, stop_time=stop_time)
+    assert seen == [expected]
 
 
 def test_leaving_out_an_encode_setting_is_an_error():

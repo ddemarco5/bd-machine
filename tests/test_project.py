@@ -181,6 +181,16 @@ def test_resuming_with_an_already_finished_episode(make_project, tools):
     assert queue == [] and tools.commands == []
 
 
+def test_ui_is_told_how_much_of_the_pass_is_left(make_project, monkeypatch):
+    proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"})
+    monkeypatch.setattr(Project, "finalize_episode", lambda self, ep: None)
+    for ep, duration in zip(proj.episodes, (10, 20, 40)):
+        ep.duration_src = duration
+    proj.episodes[2].vid_enc = Path("work/vid3.mkv") # from a run that was stopped
+    proj.encode_episodes(proj.episodes.copy(), 20)
+    assert [call.args for call in proj.ui.update_overall_progress.call_args_list] == [(0, 3, 20), (1, 3, 0), (2, 3, 0)]
+
+
 def test_interrupted_save_keeps_the_previous_one(make_project, monkeypatch):
     proj = make_project()
     proj.save()

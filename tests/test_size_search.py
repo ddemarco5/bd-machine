@@ -48,6 +48,7 @@ def test_search_settles_undersized(make_project, k, ideal, start):
     assert proj.project_state is proj.state.DONE
     assert proj.last_percent_off <= 0
     assert len(disc.tried) <= constants.MAX_PASSES
+    assert [call.args[0] for call in proj.ui.update_pass.call_args_list] == list(range(1, len(disc.tried) + 1))
     # Only settle outside the window if one step better is known not to fit
     one_better = disc.tried[-1] - constants.NVENC_CQ_STEP
     assert proj._on_target() or proj.crf_results.get(one_better, 0) > 0

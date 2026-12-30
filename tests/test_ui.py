@@ -42,11 +42,59 @@ def test_stats_columns_keep_their_width(panel):
     manager = panel(120)
     manager.update_encode_stats(STATS)
     text = manager.term.strip_seqs(manager._status_row(120))
-    for expected in ("frame 145000", " 61 fps", "18397.9 kbits/s", "t=01:40:05", "2.54x"):
+    for expected in ("frame 145000", " 61 fps", "18397.9 kbits/s", "t= 1:40:05", "2.54x"):
         assert expected in text
     width = manager.term.length(manager._stats_text())
     manager.update_encode_stats(Progress()) # nothing known yet
     assert manager.term.length(manager._stats_text()) == width
+
+
+def rows(manager, width=120):
+    return [manager.term.strip_seqs(row) for row in manager._panel_rows(width)]
+
+
+def test_time_left_for_the_episode_and_the_pass(panel):
+    manager = panel(120)
+    manager.update_pass(5)
+    manager.update_overall_progress(3, 12, later_ms=8 * 3_600_000)
+    manager.update_encode_stats(Progress(position_ms=1_800_000, speed=2.0), duration_ms=3_600_000)
+    _, _, episode, overall, history = rows(manager)
+    assert episode.endswith("%  0:15:00 left")
+    assert overall.endswith("%  3/12, 4:15:00 left")
+    assert "Pass 5, 0:00:0" in history and history.endswith(" elapsed")
+
+
+@pytest.mark.parametrize("progress, duration", [
+    (None, 1000), (Progress(), 1000), (Progress(speed=0.0), 1000), (Progress(speed=2.0), 0)])
+def test_no_time_left_until_we_can_tell(panel, progress, duration):
+    manager = panel(120)
+    manager.update_pass(1)
+    manager.update_encode_stats(progress, duration)
+    assert not any("left" in row for row in rows(manager))
+
+
+def test_bars_stay_put_as_times_change(panel):
+    manager = panel(100)
+    manager.update_pass(1)
+    before = [row.index("]") for row in rows(manager, 100)[2:]]
+    manager.update_encode_stats(Progress(speed=1.0), duration_ms=20 * 3_600_000)
+    manager._started -= 30 * 3600
+    assert [row.index("]") for row in rows(manager, 100)[2:]] == before
+    assert len(set(before)) == 1
+
+
+def test_clock_ticks_except_while_asking(panel, monkeypatch):
+    manager = panel(80)
+    manager._running = True
+    drawn = []
+    manager._refresh_panel = lambda: drawn.append(1)
+    manager._tick()
+    assert len(drawn) == 1
+    monkeypatch.setattr("builtins.input", lambda *_: manager._tick() or "y")
+    assert manager.ask("Well?") == "y"
+    assert len(drawn) == 1
+    manager._tick()
+    assert len(drawn) == 2
 
 
 def test_every_update_is_a_single_synchronized_write(panel):

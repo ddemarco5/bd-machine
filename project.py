@@ -742,7 +742,8 @@ class Project:
                 f"Still off by {self.last_percent_off*100:.2f}% after {self.passes_this_run} passes, stopping here. "
                 "The last pass is in the output directory. Run the project again to keep trying.")
 
-        print(f"Encoding the project with {self._rate_str(self.current_crf)}, last attempted was {self.last_attempted_crf}")
+        print(f"Pass {self.num_iterations + 1}: encoding the project with {self._rate_str(self.current_crf)}, last attempted was {self.last_attempted_crf}")
+        self.ui.update_pass(self.num_iterations + 1)
         self.encode_episodes(self.eps_to_process, self.current_crf)
         self.last_attempted_crf = self.current_crf
         self.last_percent_off = self.check_size_threshhold(thresh)
@@ -768,7 +769,8 @@ class Project:
             e = episode_list[0] # get a ref to the first element
 
             # Update overall progress
-            self.ui.update_overall_progress(current_idx-1, total_eps)
+            still_to_encode = sum(ep.duration_src for ep in episode_list[1:] if not ep.vid_enc)
+            self.ui.update_overall_progress(current_idx-1, total_eps, still_to_encode)
             self.ui.update_status(f"{self._rate_str(crf)} | Processing {e.ep_name}")
 
             # We haven't encoded
