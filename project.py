@@ -30,6 +30,8 @@ class Project:
 
     def __init__(self, name="project", ui_manager=None):
         self.name = name
+        # The YAML this was started with, so that project_loader can tell if it changed
+        self.config = None
         self.ui = ui_manager
         self.project_state = self.state.NEW 
         self.workdir = None
@@ -234,13 +236,9 @@ class Project:
 
         Callers (e.g. project_loader) construct the MediaFile directly so we
         don't have to mirror MediaFile.__init__'s signature here. This method
-        only handles project-level concerns: dedup, numbering, making room for its source,
+        only handles project-level concerns: numbering, making room for its source,
         and applying project-wide encode-passthrough flags.
         """
-        # A saved project already has its files
-        if any(file.clashes_with(other) for other in self.files):
-            print(f"{file.title} has already been added, skipping")
-            return
         file.number = len(self.files) + 1
 
         while len(self.sources) <= file.source:

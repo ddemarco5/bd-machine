@@ -10,26 +10,6 @@ Fixed bugs are removed, and the others keep their number.
 
 ## Wrong output without an error
 
-### 1. Config edits are only partly applied to a saved project
-
-Once `<name>.pkl` exists, project options in the YAML are applied on every run, but:
-
-- Edits to an existing file are ignored. Files are matched by `ep_num` or output filename, so
-  renaming one without an `ep_num` counts as adding a new one.
-- Removing a project option keeps its old value instead of going back to the default.
-- Adding a file after the scan crashes with `AttributeError: 'NoneType' object has no
-  attribute 'audio_tracks'`.
-- Results from earlier passes are kept. Raising `target_size` after a pass that hit the old
-  target marks the project as done without encoding anything.
-
-**Where:** `build_project_from_yaml` in `project_loader.py`, `Project.load_or_build` and
-`Project.add_file` in `project.py`
-
-**Workaround:** delete `<name>.pkl` after changing the config.
-
-**Suggested fix:** save the config with the project, and refuse to resume if it changed,
-listing what's different.
-
 ### 2. Projects that share a `work_dir` overwrite each other's files
 
 Intermediate files are named by position in the project only (`vid1.mkv`, `aud1.mkv`, `sub1.srt`). If

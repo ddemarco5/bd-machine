@@ -2,8 +2,8 @@
 # and show an example value rather than their default.
 #
 # The project is named after this file, and its progress is saved to <name>.pkl in
-# the directory you run from. Once that exists, changes to files in here are
-# ignored and removed project options keep their old value, so delete it to start over.
+# the directory you run from. Options can't be changed once that exists, so delete it to
+# start over with a different config.
 #
 # Relative paths start from the directory you run from, not from this file.
 # Single quotes ' must be used if using windows' \ directory delimiter

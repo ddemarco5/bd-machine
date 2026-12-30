@@ -99,6 +99,48 @@ def test_movies_do_not_need_a_number():
     assert [file.number for file in proj.files] == [1, 2, 3]
 
 
+@pytest.mark.parametrize("project, files, changes", [
+    ({"target_size": "BD_DL_SIZE"}, [FILE], ["project: target_size was not set, and is now 'BD_DL_SIZE'"]),
+    ({"hardsub": False}, [FILE], ["project: hardsub was True, and is now False"]),
+    ({"hardsub": None}, [FILE], ["project: hardsub was True, and is now not set"]),
+    ({}, [FILE | {"name": "Other", "sub_track": 0}],
+     ["file entry 1: name was 'Pilot', and is now 'Other'", "file entry 1: sub_track was not set, and is now 0"]),
+    ({}, [FILE, FILE | {"name": "Two"}], ["file entry 2: vid_src was not set, and is now 'video.mkv'",
+                                          "file entry 2: name was not set, and is now 'Two'"]),
+])
+def test_a_changed_config_is_not_resumed(project, files, changes):
+    load({"hardsub": True}).save()
+    before = Path("show.pkl").read_bytes()
+    with pytest.raises(PipelineError) as error:
+        load({"hardsub": True} | project, files)
+    lines = str(error.value).splitlines()
+    assert sorted(lines[1:-1]) == sorted(f"  - {change}" for change in changes)
+    assert f"delete {Path('show.pkl').absolute()}" in lines[-1]
+    assert Path("show.pkl").read_bytes() == before
+    Path("show.pkl").unlink()
+    load({"hardsub": True} | {key: value for key, value in project.items() if value is not None}, files)
+
+
+def test_only_the_options_have_to_match():
+    load().save()
+    Path("show.yaml").write_text("""# a comment
+files: [{name: "Pilot", vid_src: 'video.mkv', ep_num: }]
+project: {profile: UBP_X700, fonts_dir: fonts, output_dir: out, work_dir: work, hdr: null}
+""", encoding="utf-8")
+    assert len(build_project_from_yaml("show.yaml").files) == 1
+
+
+def test_projects_saved_before_configs_were(capsys):
+    proj = load()
+    proj.config = None
+    proj.save()
+    again = load({"hardsub": True})
+    assert "can't be detected" in capsys.readouterr().out
+    again.save()
+    with pytest.raises(PipelineError, match="hardsub was True, and is now not set"):
+        load()
+
+
 def test_files_are_not_added_again_when_resuming():
     files = [FILE | {"name": "Alien"}, FILE | {"name": "Extra", "ep_num": 7}]
     load(files=files).save()

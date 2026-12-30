@@ -150,6 +150,22 @@ def _require(cfg, keys, where):
         raise PipelineError(f"{where} is missing required keys: {missing}")
 
 
+def _config_changes(before, after) -> list:
+    """Describe every option that differs between two configs."""
+    def options(config):
+        sections = {"project": config["project"]}
+        sections |= {f"file entry {i}": file for i, file in enumerate(config["files"], start=1)}
+        # Leaving an option empty is the same as leaving it out
+        return {f"{section}: {key}": value for section, cfg in sections.items() if isinstance(cfg, dict)
+                for key, value in cfg.items() if value is not None}
+
+    before, after = options(before), options(after)
+    def describe(value):
+        return "not set" if value is None else repr(value)
+    return [f"{option} was {describe(before.get(option))}, and is now {describe(after.get(option))}"
+            for option in {**before, **after} if before.get(option) != after.get(option)]
+
+
 def build_project_from_yaml(yaml_path, ui_manager=None):
     """Parse `yaml_path` and return a configured (but un-processed) Project."""
     yaml_path = Path(yaml_path)
@@ -193,6 +209,19 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     name = yaml_path.stem
     proj = Project.load_or_build(name, ui_manager=ui_manager)
 
+    # Work that's already done was based on the config, so it can't change halfway
+    if proj.config:
+        changes = _config_changes(proj.config, config)
+        if changes:
+            raise PipelineError("\n".join([
+                f"{yaml_path} has changed since this project was started:",
+                *(f"  - {change}" for change in changes),
+                f"To start over with the new config, delete {Path(f'{name}.pkl').absolute()} and run it again. "
+                "To continue where you left off, undo the changes."]))
+    elif proj.files:
+        print("This project was saved without its config, so changes made to it before now can't be detected")
+    proj.config = config
+
     proj.set_work_dir(_text("work_dir", proj_cfg["work_dir"]))
     proj.set_output_dir(_text("output_dir", proj_cfg["output_dir"]))
     proj.set_fonts_dir(_text("fonts_dir", proj_cfg["fonts_dir"]))
@@ -222,7 +251,9 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
                 raise PipelineError(f"{where} has the same ep_num or output filename as entry {other}: "
                                     f"{file.title!r} and {earlier.title!r}")
         files.append(file)
-    for file in files:
-        proj.add_file(file)
+    # A saved project already has its files
+    if not proj.files:
+        for file in files:
+            proj.add_file(file)
 
     return proj
