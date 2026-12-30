@@ -325,17 +325,22 @@ class UIManager(PlainUI):
     # ---- drawing ------------------------------------------------------
 
     def _history_bar(self, width):
+        """A block for each attempt, oldest first, which together fill the bar."""
         width = max(3, width)
         vals = list(self._history)[-width:]
         t = self.term
         parts = []
-        for v in vals:
+        # Attempts can have the same colour, so keep them apart if there's room
+        gap = 1 if width >= 3 * len(vals) else 0
+        for i, v in enumerate(vals):
+            # Rounding the edges instead of the size leaves nothing over at the end
+            start, end = ((width + gap) * edge // len(vals) for edge in (i, i + 1))
             intensity = min(1.0, abs(v) / self.HIST_SAT_CAP)
             c = int(50 + 205 * intensity)
             rgb = (c, 0, 0) if v > 0 else (0, c, 0)
-            parts.append(t.color_rgb(*rgb)(self.BAR_CHAR))
+            parts.append(t.color_rgb(*rgb)(self.BAR_CHAR * (end - start - gap)))
         pct = vals[-1] * 100 if vals else 0.0
-        return f"[{''.join(parts)}{' ' * (width - len(vals))}] {pct:3.0f}%"
+        return f"[{(' ' * gap).join(parts) or ' ' * width}] {pct:3.0f}%"
 
     def _bar(self, pct, width):
         width = max(3, width)

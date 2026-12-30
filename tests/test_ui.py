@@ -177,6 +177,26 @@ def test_every_update_is_a_single_synchronized_write(panel):
     assert all(w.startswith(manager.SYNC_START) and w.endswith(manager.SYNC_END) for w in writes)
 
 
+@pytest.mark.parametrize("attempts, blocks", [
+    (0, []), (1, [20]), (2, [9, 10]), (3, [6, 6, 6]), (6, [2, 3, 2, 3, 2, 3]),
+    (7, [20]), (20, [20]), (50, [20]), # no room to keep them apart
+])
+def test_history_fills_its_bar(panel, attempts, blocks):
+    manager = panel(80)
+    manager.set_history([0.05] * attempts)
+    bar = manager.term.strip_seqs(manager._history_bar(20))
+    inside = bar[1:bar.index("]")]
+    assert len(inside) == 20
+    assert [len(block) for block in inside.split()] == blocks
+
+
+def test_history_shows_the_latest_attempts_in_order(panel):
+    manager = panel(80)
+    manager.set_history([0.25] * 5 + [-0.25] * 2 + [0.25])
+    red, green = (manager.term.color_rgb(*rgb)(manager.BAR_CHAR) for rgb in ((255, 0, 0), (0, 255, 0)))
+    assert manager._history_bar(3) == f"[{green}{green}{red}]  25%"
+
+
 def test_log_colours_survive_a_resize(panel):
     manager = panel(80)
     manager._running = True
