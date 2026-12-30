@@ -81,7 +81,10 @@ def extract_elementary_dts_audio(episode, out_path, profile, ui_manager: UIManag
         return None
     return out_path / filename
 
-def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, start_time=None, stop_time=None, cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) -> None:
+# The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
+def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, *,
+                 cropstring, scalestring, videotune, keephdr, two_pass,
+                 start_time=None, stop_time=None) -> Path:
   
     # TODO: for dolby vision this will need to be changed to ts or mp4 (depending on audio)
     outfile = out_path / ("vid" + str(episode.ep_num) + ".mkv")

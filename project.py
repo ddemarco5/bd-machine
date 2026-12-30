@@ -476,6 +476,27 @@ class Project:
         self.save()
             
         
+    def _run_encode(self, ep: Episode, crf, out_path, **clip) -> Path:
+        """Encode an episode's video with the project's settings.
+
+        Everything that encodes video goes through here, so that profiling
+        measures exactly what the real passes will run. `clip` can limit how much
+        of the episode is encoded, using encode_video's start_time/stop_time.
+        """
+        return encode_video(ep,
+                            out_path=out_path,
+                            crf=crf,
+                            profile=self.profile,
+                            hardsub_all=self.hardsub_all,
+                            fontsdir=self.fonts_dir.absolute(),
+                            cropstring=self.cropstring,
+                            scalestring=self.scalestring,
+                            videotune=self.videotune,
+                            keephdr=self.hdr,
+                            two_pass=self.two_pass,
+                            ui_manager=self.ui,
+                            **clip)
+
     def encode_vid(self, ep: Episode, crf, force=False):
         if ep.vid_enc and not force:
             print(f"Encoded video file found at {ep.vid_enc}, skipping...")
@@ -483,18 +504,7 @@ class Project:
         print(f"Encoding video {ep.ep_num} - {ep.ep_name}")
         self.ui.update_episode(ep, len(self.episodes))
         self.ui.update_status(f"Encoding video with {self._rate_str(crf)}")
-        result = encode_video(ep,
-                         out_path=self.workdir,
-                         crf=crf,
-                         profile=self.profile,
-                         hardsub_all=self.hardsub_all,
-                         fontsdir=self.fonts_dir.absolute(),
-                         cropstring=self.cropstring,
-                         scalestring=self.scalestring,
-                         videotune=self.videotune,
-                         keephdr=self.hdr,
-                         two_pass=self.two_pass,
-                         ui_manager=self.ui)
+        result = self._run_encode(ep, crf, self.workdir)
         if not result:
             print("fatal error encoding video")
             exit(1)
@@ -546,18 +556,9 @@ class Project:
                 self.ui.update_status(f"Profiling video with crf: {crf}")
                 # pass stepsize here to record how many crf steps we are about to profile
                 self.ui.update_episode(ep, stepsize)
-                result = encode_video(ep,
-                            out_path=workpath,
-                            crf=crf,
-                            profile=self.profile,
-                            hardsub_all=self.hardsub_all,
-                            fontsdir=self.fonts_dir.absolute(),
+                result = self._run_encode(ep, crf, workpath,
                             #start_time=300, # start after openings
-                            stop_time="01:00:00",
-                            scalestring=self.scalestring,
-                            cropstring=self.cropstring,
-                            keephdr=self.hdr,
-                            ui_manager=self.ui)
+                            stop_time="01:00:00")
                             #stop_time="00:05:00") # Low value for testing
                 if not result.is_file():
                     print("fatal error encoding video")
