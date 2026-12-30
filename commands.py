@@ -102,6 +102,26 @@ def encode_audio(file, out_path, profile, ui_manager: UIManager) -> Path:
     _run_mkvtool(command, ui_manager, f"Tagging audio for {file.title}", show_progress=False)
     return out_path / filename
 
+def measure_audio(file, ui_manager: UIManager) -> int:
+    """The size of a file's audio track in bytes. This reads the whole source."""
+    size = 0
+    def add_packet(line):
+        nonlocal size
+        packet = line.rstrip(",")
+        if packet.isdigit():
+            size += int(packet)
+        else:
+            ui_manager.log(line)
+
+    _run(["ffprobe", "-v", "error",
+          "-select_streams", f"a:{file.aud_track}",
+          "-show_entries", "packet=size",
+          "-of", "csv=p=0",
+          file.aud_enc.absolute()], ui_manager, f"Measuring the audio of {file.title}", on_line=add_packet)
+    if not size:
+        raise PipelineError(f"{file.title}: audio track {file.aud_track} of {file.aud_enc} is empty")
+    return size
+
 def extract_elementary_dts_audio(file, out_path, ui_manager: UIManager) -> Path:
     filename = "aud" + str(file.number) + ".dts"
     
@@ -117,6 +137,25 @@ def extract_elementary_dts_audio(file, out_path, ui_manager: UIManager) -> Path:
 HDR_SIDE_DATA = ("MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL", "DYNAMIC_HDR_PLUS", "DYNAMIC_HDR_VIVID",
                  "DOVI_RPU_BUFFER", "DOVI_METADATA", "AMBIENT_VIEWING_ENVIRONMENT")
 
+
+# Only used for the files made by extract_image_subs, so it tells them apart from text
+IMAGE_SUBS_SUFFIX = ".mks"
+
+def _image_subs_graph(file, profile, filters) -> str:
+    """An ffmpeg filtergraph that applies `filters` to the video, and then draws the image
+    subtitles from the second input on top."""
+    # TODO: these aren't adjusted for HDR, so they're far too bright there
+    # The overlay's "auto" format would lower 10-bit video to 8-bit
+    subs_format, overlay_format = ("yuva420p10le", "yuv420p10") if profile.is_10_bit else ("yuva420p", "yuv420")
+    matrix = "bt709" if file.resolution[1] > 576 else "bt601"
+    return ";".join([
+        f"[0:v:{file.vid_track}]{','.join(filters) or 'null'},split[video][copy]",
+        # The subtitles have to fit in the final picture, and one frame is enough to know its size
+        "[copy]trim=end_frame=1[size]",
+        "[1:s:0][size]scale=w=rw:h=rh:force_original_aspect_ratio=decrease"
+        f":out_color_matrix={matrix},format={subs_format}[subs]",
+        # The last subtitle can stay up until long after the video, so stop when that ends
+        f"[video][subs]overlay=x=(W-w)/2:y=(H-h)/2:format={overlay_format}:shortest=1[out]"])
 
 # The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
 def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, *,
@@ -211,6 +250,7 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
         filters.append(f"scale=w='min(iw,{max_width})':h='min(ih,{max_height})'"
                        ":force_original_aspect_ratio=decrease:force_divisible_by=2")
 
+    image_subs = None
     if ((hardsub_all and file.sub_enc) or 
         file.hardsub_enc):
         if hardsub_all:
@@ -219,9 +259,12 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
         else:
             print("Adding local hardsub")
             sub_source = file.hardsub_enc
-        subpath = _escape_filter_path(sub_source)
-        fontpath = _escape_filter_path(fontsdir)
-        filters.append(f"subtitles=filename={subpath}:fontsdir={fontpath}")
+        if sub_source.suffix == IMAGE_SUBS_SUFFIX:
+            image_subs = sub_source
+        else:
+            subpath = _escape_filter_path(sub_source)
+            fontpath = _escape_filter_path(fontsdir)
+            filters.append(f"subtitles=filename={subpath}:fontsdir={fontpath}")
 
     if tonemap:
         print("HDR detected, using libplacebo to convert to SDR")
@@ -234,7 +277,14 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
     elif file.source_hdr:
         print("HDR source detected and our target video will also be hdr")
 
-    filter_args = ["-vf", ",".join(filters)] if filters else []
+    video_args = ["-map", "v:" + str(file.vid_track)]
+    if image_subs:
+        # Without -seek_timestamp, ffmpeg moves the first subtitle to the start of the video
+        video_args = ["-seek_timestamp", "1", "-i", image_subs.absolute(),
+                      "-filter_complex", _image_subs_graph(file, profile, filters),
+                      "-map", "[out]"]
+    elif filters:
+        video_args += ["-vf", ",".join(filters)]
 
     # Options that only apply to some files or projects
     extra_args = []
@@ -265,10 +315,9 @@ def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager
         extra_args += ["-strict", "unofficial"]
 
     command = _ffmpeg_command(file.vid_src, [
+        *video_args,
         "-c:v", profile.video_codec,
         *encoder_args,
-        "-map", "v:" + str(file.vid_track),
-        *filter_args,
         "-map_metadata", "-1",
         *extra_args,
     ], outfile, global_args=hwinit)
@@ -296,12 +345,25 @@ def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager
     
     _run_mkvtool(command, ui_manager, f"Extracting {content} from {infile.name}")
 
+def import_image_subs(src, outfile, ui_manager: UIManager) -> Path:
+    """Put a .sup or .idx file in a container, as MediaInfo can't read them."""
+    _run_mkvtool(["mkvmerge", "--output", outfile.absolute(), src.absolute()], ui_manager, f"Reading {src.name}")
+    return outfile
+
+def extract_image_subs(src, track, outfile, has_video, ui_manager: UIManager) -> Path:
+    """Copy a PGS or VobSub track to a file of its own, for encode_video to burn in."""
+    # Time starts at the first stream that ffmpeg uses, which can move the first subtitle to 0.
+    # When encoding that's the video, so read it here too. Files without one are already right.
+    timing, video = ([], ["-map", "0:v:0", "-c", "copy", "-f", "null", "-"]) if has_video else (["-copyts"], [])
+    command = _ffmpeg_command(src, [*video, "-map", f"0:s:{track}", "-c:s", "copy", "-f", "matroska"], outfile,
+                              global_args=timing)
+    _run_ffmpeg(command, ui_manager, f"Extracting image subtitles to {outfile.name}")
+    return outfile
+
 def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, convert_to_srt=True, sub_format=None):
     if src.suffix.lower() == ".srt":
         return src
     fmt = (sub_format or "").lower()
-    if fmt in ("pgs", "vobsub", "hdmv"):
-        raise PipelineError(f"Can't convert bitmap subtitles ({fmt}) in {src.name} to SRT, pick a text track instead")
     # Timed Text / tx3g isn't a usable sidecar, always convert
     if convert_to_srt or fmt in ("timed text", "tx3g"):
         filename = filename + ".srt"

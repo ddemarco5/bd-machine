@@ -2,6 +2,7 @@
 
 import os
 import re
+import struct
 import subprocess
 import sys
 from dataclasses import replace
@@ -157,6 +158,100 @@ files: [{{name: Movie, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
     proj.encode_vid(proj.files[0], 30.0)
     video = MediaInfo.parse(proj.files[0].vid_enc).video_tracks[0]
     assert (video.hdr_format, video.transfer_characteristics) == ("SMPTE ST 2086", "PQ")
+
+
+def write_sup(path, times, size=(1920, 1080), box=(800, 800, 320, 200)):
+    """A PGS file with a white box that's shown at each (start, end)."""
+    x, y, width, height = box
+    row = b"\x00" + bytes([0xC0 | width >> 8, width & 255, 1]) + b"\x00\x00"
+    picture = struct.pack(">HH", width, height) + row * height
+    window = struct.pack(">BBHHHH", 1, 0, *box)
+    data = b""
+    def segment(time, kind, content):
+        nonlocal data
+        data += b"PG" + struct.pack(">IIBH", int(time * 90_000), 0, kind, len(content)) + content
+    for i, (start, end) in enumerate(times):
+        segment(start, 0x16, struct.pack(">HHBHBBBBHBBHH", *size, 0x10, 2 * i, 0x80, 0, 0, 1, 0, 0, 0, x, y))
+        segment(start, 0x17, window)
+        segment(start, 0x14, bytes([0, 0, 1, 235, 128, 128, 255]))
+        segment(start, 0x15, struct.pack(">HBB", 0, 0, 0xC0) + len(picture).to_bytes(3, "big") + picture)
+        segment(start, 0x80, b"")
+        segment(end, 0x16, struct.pack(">HHBHBBBB", *size, 0x10, 2 * i + 1, 0, 0, 0, 0))
+        segment(end, 0x17, window)
+        segment(end, 0x80, b"")
+    path.write_bytes(data)
+
+
+@pytest.fixture(scope="module")
+def image_subs(clips):
+    """The same subtitles in every kind of file, shown at 1-2 s and long after the video ends."""
+    folder = clips / "images"
+    folder.mkdir()
+    write_sup(folder / "subs.sup", [(1, 2), (60, 70)])
+    ffmpeg("-i", clips / "sdr.mkv", "-seek_timestamp", 1, "-i", folder / "subs.sup", "-map", "0:v", "-map", "0:a", "-map", "1:s",
+           "-c", "copy", "-c:a", "ac3", folder / "pgs.mkv")
+    ffmpeg("-i", folder / "pgs.mkv", "-map", 0, "-c", "copy", folder / "pgs.m2ts")
+    # Encoding to VobSub leaves out when they end, so only use the first
+    ffmpeg("-i", folder / "pgs.mkv", "-map", 0, "-c", "copy", "-c:s", "dvdsub", folder / "dvd.mkv")
+    subprocess.run(["mkvextract", "-q", folder / "dvd.mkv", "tracks", f"2:{folder / 'dvd.idx'}"], check=True)
+    return folder
+
+
+@pytest.mark.parametrize("subs", ["pgs.mkv", "pgs.m2ts", "subs.sup", "dvd.mkv", "dvd.idx", "dvd.sub"])
+def test_image_subtitles_are_burned_in(clips, image_subs, subs):
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700, hardsub: true}}
+files: [{{name: Movie, vid_src: "{(clips / 'sdr.mkv').as_posix()}", sub_src: "{(image_subs / subs).as_posix()}"}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_files()
+    proj.extract_subs_and_fonts()
+    proj.encode_vid(proj.files[0], 25.0)
+    def brightness(time): # of the middle of the box, which was at 800-1120, 800-1000 of 1920x1080
+        frame = ffmpeg("-ss", time, "-i", proj.files[0].vid_enc, "-frames:v", 1, "-vf", "crop=40:20:300:290,format=gray", "-f", "rawvideo", "-")
+        return sum(frame) / len(frame)
+    assert brightness(0.8) < 50 and brightness(1.2) > 200 and brightness(1.8) > 200
+    if not subs.startswith("dvd"):
+        assert brightness(2.2) < 50
+    assert float(MediaInfo.parse(proj.files[0].vid_enc).video_tracks[0].duration) == pytest.approx(SECONDS * 1000, abs=50)
+
+
+@pytest.mark.parametrize("options", ["", "hdr: false, "])
+def test_image_subtitles_work_with_hdr_sources(clips, image_subs, options):
+    if not works("-c:v", "hevc_nvenc") or not works("-init_hw_device", "vulkan=vk0"):
+        pytest.skip("needs hevc_nvenc and vulkan")
+    Path("show.yaml").write_text(f"""
+project: {{work_dir: work, output_dir: out, fonts_dir: fonts, {options}profile: UBP_X700}}
+files: [{{name: Movie, vid_src: "{(clips / 'black_hdr.mkv').as_posix()}", hardsub_src: "{(image_subs / 'subs.sup').as_posix()}"}}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_files()
+    proj.extract_subs_and_fonts()
+    proj.encode_vid(proj.files[0], 25.0)
+    video = MediaInfo.parse(proj.files[0].vid_enc).video_tracks[0]
+    assert (video.transfer_characteristics, video.bit_depth) == ("BT.709" if options else "PQ", 10)
+    assert centre_brightness(proj.files[0].vid_enc) < 50 # it's shown at the bottom
+    assert proj.files[0].hardsub_enc.name == "hsub1.mks"
+
+
+def test_audio_of_unknown_size_keeps_its_offset():
+    ffmpeg("-f", "lavfi", "-i", f"color=black:size=640x360:rate=24:duration={SECONDS}", "-itsoffset", 0.5, "-f", "lavfi", "-i",
+           "sine=duration=3", "-map", 0, "-map", 1, "-c:v", "libx264", "-c:a", "aac", "late.mkv")
+    Path("show.yaml").write_text("""
+project: {work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}
+files: [{name: Movie, vid_src: late.mkv, aud_lang: en}]
+""", encoding="utf-8")
+    proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
+    proj.scan_files()
+    [file] = proj.files
+    assert file.audio_info.audio_tracks[0].stream_size is None # otherwise this tests nothing
+    proj.process_audio()
+    proj.extract_subs_and_fonts()
+    file.vid_enc = file.vid_src
+    proj.finalize_file(file)
+    output = MediaInfo.parse(file.final).audio_tracks[0]
+    assert proj.total_audio_size == int(output.stream_size)
+    assert output.delay_relative_to_video == pytest.approx(480, abs=25) # AAC starts slightly early
 
 
 @pytest.mark.parametrize("subs", ["forced.ass", "full.srt"])

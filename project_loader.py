@@ -23,7 +23,8 @@ Schema (see example.yaml):
         hdr: <bool>            # optional, defaults to the project's
         aud_track: <int>       # optional, default 0
         aud_lang: <str>        # optional, defaults to the audio track's own language tag
-        sub_track: <int>       # optional, default 0
+        sub_track: <int>       # optional, or none to leave them out. Defaults to the first text track,
+                               # or to 0 with `hardsub`
         sub_lang: <str>        # optional, defaults to the subtitle track's own language tag
         aud_src: <path>        # optional
         sub_src: <path>        # optional
@@ -40,7 +41,7 @@ import yaml
 
 import constants
 from errors import PipelineError
-from media_file import MediaFile
+from media_file import MediaFile, NO_SUBS
 from project import Project
 
 
@@ -70,6 +71,10 @@ def _number(key, value):
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise PipelineError(f"{key} has to be a whole number, 0 or higher and without quotes, not {value!r}")
     return value
+
+
+def _sub_track(key, value):
+    return NO_SUBS if value == NO_SUBS else _number(key, value)
 
 
 def _source(key, value):
@@ -122,7 +127,7 @@ FILE_SETTINGS = {
     "hardsub_src": _optional(_text),
     "aud_track": _number,
     "aud_lang": _optional(_text),
-    "sub_track": _number,
+    "sub_track": _optional(_sub_track),
     "sub_lang": _optional(_text),
     "hardsub_track": _optional(_number),
 }
@@ -153,8 +158,16 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     if yaml_path.suffix.lower() not in ('.yaml', '.yml'):
         raise PipelineError(f"{yaml_path}: not a YAML file (expected .yaml or .yml extension)")
 
-    with yaml_path.open("r", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
+    try:
+        with yaml_path.open("r", encoding="utf-8") as f:
+            config = yaml.safe_load(f)
+    except OSError as e:
+        raise PipelineError(f"Can't open {yaml_path}: {e.strerror}") from e
+    except UnicodeDecodeError as e:
+        raise PipelineError(f"{yaml_path} isn't saved as UTF-8 text") from e
+    except yaml.YAMLError as e:
+        raise PipelineError(f"{yaml_path} isn't valid YAML. If it's about a Windows path, use forward slashes "
+                            f"or single quotes, as \\ has a special meaning in double quotes.\n{e}") from e
 
     if not isinstance(config, dict):
         raise PipelineError(f"{yaml_path}: top-level YAML must be a mapping")

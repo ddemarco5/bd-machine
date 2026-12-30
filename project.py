@@ -14,7 +14,7 @@ from enum import Enum
 import constants
 from commands import *
 from errors import PipelineError
-from media_file import MediaFile
+from media_file import MediaFile, NO_SUBS, is_image_sub
 from models import Model,ModelType
 
 
@@ -64,6 +64,7 @@ class Project:
         self.files_to_process = None
         self.last_percent_off = None
         self.num_iterations = 0
+        self.crf_hint = None # where to start instead of profiling, see process_project
         self.passes_this_run = 0 # counts towards constants.MAX_PASSES
         
         # The fine-tune model, fitted to our full passes
@@ -262,8 +263,7 @@ class Project:
         if self.ui is not None:
             self.ui.append_history(percent_off)
 
-    @staticmethod
-    def _resolve_stream(file: MediaFile, label, src, info):
+    def _resolve_stream(self, file: MediaFile, label, src, info):
         """Work out which file one of a file's streams comes from.
 
         Returns (src, MediaInfo), falling back to the video file when the stream
@@ -274,8 +274,38 @@ class Project:
             return file.vid_src, file.media_info
         if not info:
             print(f"Parsing separate {label} source {src}")
+            # VobSub comes as two files, and the .idx is the one to open
+            if src.suffix.lower() == ".sub" and src.with_suffix(".idx").exists():
+                src = src.with_suffix(".idx")
+            if src.suffix.lower() in (".sup", ".idx"):
+                src = import_image_subs(src, self.workdir / f"{label}src{file.number}.mks", self.ui)
             info = MediaInfo.parse(src)
         return src, info
+
+    def _choose_subtitles(self):
+        """Settle on the sub_track of every file, which is None for the ones without subtitles."""
+        images = []
+        for file in self.files:
+            tracks = file.sub_info.text_tracks
+            if file.sub_track == NO_SUBS or not tracks:
+                file.sub_track = None
+            elif self.hardsub_all:
+                file.sub_track = file.sub_track or 0
+            else:
+                asked_for = file.sub_track is not None or file.sub_src != file.vid_src
+                if file.sub_track is None:
+                    file.sub_track = next((i for i, track in enumerate(tracks) if not is_image_sub(track)), None)
+                    if file.sub_track is None and asked_for:
+                        file.sub_track = 0
+                    elif file.sub_track is None:
+                        print(f"{file.title} only has image subtitles, leaving them out")
+                if file.sub_track is not None and file.sub_track < len(tracks) and is_image_sub(tracks[file.sub_track]):
+                    images.append(f"{file.title}: track {file.sub_track} of {file.sub_src} is {tracks[file.sub_track].format}")
+        if images:
+            raise PipelineError("\n".join([
+                "Image subtitles (PGS and VobSub) can only be burned into the video. Set 'hardsub: true' in the "
+                "'project' section of the YAML to do that, or set 'sub_track' to a text track or to none:",
+                *(f"  - {i}" for i in images)]))
 
     def _check_track_numbers(self):
         """Raise a PipelineError listing every track option that asks for a track its
@@ -283,9 +313,9 @@ class Project:
         problems = []
         for file in self.files:
             wanted = [("aud_track", file.aud_track, file.audio_info.audio_tracks, "audio", file.aud_src)]
-            # Having no subtitles at all is fine. Burning in an .srt uses the whole file,
+            # Burning in an .srt uses the whole file,
             # so the track number doesn't matter there
-            if file.sub_info.text_tracks and not (self.hardsub_all and file.sub_src.suffix.lower() == ".srt"):
+            if file.sub_track is not None and not (self.hardsub_all and file.sub_src.suffix.lower() == ".srt"):
                 wanted.append(("sub_track", file.sub_track, file.sub_info.text_tracks, "subtitle", file.sub_src))
             if file.hardsub_src and not self.hardsub_all and file.hardsub_src.suffix.lower() != ".srt":
                 wanted.append(("hardsub_track", file.hardsub_track, file.hardsub_info.text_tracks, "subtitle", file.hardsub_src))
@@ -303,7 +333,7 @@ class Project:
             file.aud_lang = file.aud_lang or file.audio_info.audio_tracks[file.aud_track].language
             if not file.aud_lang:
                 unknown.append(f"{file.title}: audio track {file.aud_track} of {file.aud_src}")
-            if file.sub_info.text_tracks and not self.hardsub_all:
+            if file.sub_track is not None and not self.hardsub_all:
                 file.sub_lang = file.sub_lang or file.sub_info.text_tracks[file.sub_track].language or "und"
         if unknown:
             raise PipelineError("\n".join([
@@ -352,6 +382,7 @@ class Project:
                 
                 
         print("Scanned all files")
+        self._choose_subtitles()
         self._check_track_numbers()
         self._set_languages()
 
@@ -395,9 +426,9 @@ class Project:
                 print(f"{file.title}'s subs and fonts have already been extracted")
                 continue
             self.ui.update_task("Subs", file.number, len(self.files))
-            has_subs = bool(file.sub_info and file.sub_info.text_tracks)
+            has_subs = file.sub_track is not None and bool(file.sub_info.text_tracks)
             if not has_subs:
-                print(f"{file.title} does not have a sub track")
+                print(f"{file.title} has no subtitles to include")
                 file.sub_enc = None
 
             # Extract the attachments (fonts) from whichever file we're burning in subs from
@@ -422,12 +453,15 @@ class Project:
                                 ui_manager=self.ui)
             def _extract_sub(src, info, track, name, convert_to_srt):
                 t = info.text_tracks[track]
+                if is_image_sub(t):
+                    return extract_image_subs(src, track, self.workdir / f"{name}{file.number}{IMAGE_SUBS_SUFFIX}",
+                                              bool(info.video_tracks), self.ui)
                 fmt = (t.format or t.codec_id or "").lower()
                 return extract_sub_track(src, track, self.workdir, name + str(file.number),
                                          self.ui, convert_to_srt=convert_to_srt, sub_format=fmt)
 
             def _for_burning_in(src):
-                if file.source_hdr and self.keeps_hdr(file):
+                if file.source_hdr and self.keeps_hdr(file) and src.suffix != IMAGE_SUBS_SUFFIX:
                     print("Dimming the subtitles we're burning in for HDR")
                     return dim_subtitles(src, self.workdir / f"hdrsub{file.number}.ass", self.ui)
                 return src
@@ -644,7 +678,13 @@ class Project:
                 file.aud_enc = file.aud_src
             # print(file.aud_enc)
             # print(audio_info.audio_tracks[0].to_data())
-            self.total_audio_size += file.audio_info.audio_tracks[file.aud_track].stream_size
+            size = file.audio_info.audio_tracks[file.aud_track].stream_size
+            if not size:
+                print(f"MediaInfo doesn't know the size of {file.title}'s audio, measuring it")
+                self.ui.update_task("Audio", file.number, len(self.files))
+                self.ui.update_status(f"Measuring audio for {file.title}")
+                size = measure_audio(file, self.ui)
+            self.total_audio_size += size
         
         print(f"Processed all audio with a total stream size of {self.total_audio_size} bytes")
         print(f"or {(self.total_audio_size / self.TARGET_SIZE)*100:.3f}% of the disc")
@@ -671,7 +711,7 @@ class Project:
         return -self._threshhold() < self.last_percent_off <= 0
 
     # Intended to be run again and again in the state machine until the project threshhold is reached    
-    def approach_threshhold(self, crf_hint=None) -> bool:
+    def approach_threshhold(self) -> bool:
         # TODO: probably change all this logic to a state machine so nothing falls through the gaps
         # Logic to calculate the new crf mid-project
         thresh = self._threshhold()
@@ -728,13 +768,13 @@ class Project:
                 file.reset()
             # Figure out what crf to use
             if self.two_pass and not self.last_attempted_crf:
-                if crf_hint:
+                if self.crf_hint:
                     print("Ignoring crf hint, 2-pass mode uses a calculated bitrate")
                 self.current_crf = vid_aim * 8 / (self.total_duration / 1000)
                 print(f"First 2-pass attempt, targeting a video bitrate of {self.current_crf/1e6:.3f} Mbps")
-            elif crf_hint and not self.last_attempted_crf :
-                print(f"We got a hint on where to start, beginning with crf {crf_hint}")
-                self.current_crf = crf_hint
+            elif self.crf_hint and not self.last_attempted_crf :
+                print(f"We got a hint on where to start, beginning with crf {self.crf_hint}")
+                self.current_crf = self.crf_hint
             elif not self.last_attempted_crf:
                 self.current_crf = self.calc_target_crf()
                 print(f"First attempt at a pass, using our profiled curve to estimate a crf of {self.current_crf}")
@@ -811,6 +851,12 @@ class Project:
     # The project state machine
     # TODO: Put more resume logic into here and out of approach_threshhold
     def process_project(self, crf_hint=None):
+        if crf_hint is not None:
+            # Remember it, as we skip the profiling that resuming without it would need
+            self.crf_hint = crf_hint
+            # A project that hasn't been scanned yet isn't saved, so its config can still be changed
+            if self.project_state is not self.state.NEW:
+                self.save()
         while self.project_state is not self.state.DONE:
             # The project hasn't been started
             if self.project_state is self.state.NEW:
@@ -838,7 +884,7 @@ class Project:
                 # profile our video if we haven't yet
                 if self.two_pass:
                     print("2-pass mode, no need to profile")
-                elif not crf_hint:
+                elif not self.crf_hint:
                     self.ui.update_status("Profiling CRF curve...")
                     self.profile_crf_curve()
                 else:
@@ -849,7 +895,7 @@ class Project:
             elif self.project_state is self.state.PROCESSING:
                 self.ui.update_status("Beginning video encoding...")
                 self.passes_this_run = 0
-                while (not self.approach_threshhold(crf_hint)):
+                while (not self.approach_threshhold()):
                     self.num_iterations += 1
                     self.passes_this_run += 1
                     self.save()

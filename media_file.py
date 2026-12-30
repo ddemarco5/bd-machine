@@ -15,11 +15,20 @@ def _mkvmerge_track_id(track) -> int:
     return int((track.streamorder or "0").split("-")[-1])
 
 
+# Given as sub_track to leave the subtitles out
+NO_SUBS = "none"
+
+
+def is_image_sub(track) -> bool:
+    """Is this MediaInfo track a PGS or VobSub subtitle, which are pictures instead of text?"""
+    return (track.format or "").lower() in ("pgs", "vobsub")
+
+
 class MediaFile:
     """One video of the project, such as a movie or an episode, and everything that
     goes with it."""
 
-    def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0, aud_lang=None, sub_lang=None):
+    def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=None, aud_track=0, aud_lang=None, sub_lang=None):
         
         # General bookkeeping info
         self.name = name
@@ -60,7 +69,8 @@ class MediaFile:
         # source, unless they were given
         self.aud_lang = aud_lang
         self.sub_lang = sub_lang
-        # subs track usage identifier
+        # subs track usage identifier, or NO_SUBS. Project.scan_files picks one if it's None,
+        # and leaves it at None if there's nothing to use
         self.sub_track = sub_track
         self.sub_info = None
         self.subs_extracted = False

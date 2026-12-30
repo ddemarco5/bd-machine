@@ -82,6 +82,57 @@ def test_audio_language(make_project, media, aud_lang, tag, expected):
     assert scanned(make_project({"aud_track": 1, "aud_lang": aud_lang})).aud_lang == expected
 
 
+PGS, VOBSUB, SRT = text("PGS", "S_HDMV/PGS"), text("VobSub", "S_VOBSUB"), text()
+
+@pytest.mark.parametrize("tracks, file, hardsub, expected", [
+    ([SRT], {}, False, 0),
+    ([PGS, SRT], {}, False, 1), # the first that can be used
+    ([PGS], {}, False, None),
+    ([], {}, False, None),
+    ([SRT], {"sub_track": "none"}, False, None),
+    ([SRT], {"sub_track": "none"}, True, None),
+    ([PGS, SRT], {}, True, 0),
+    ([SRT, VOBSUB], {"sub_track": 1}, True, 1),
+    ([PGS, SRT], {"sub_track": 0}, False, "track 0 of video.mkv is PGS"),
+    ([SRT, VOBSUB], {"sub_track": 1}, False, "track 1 of video.mkv is VobSub"),
+    ([PGS], {"sub_src": "other.mkv"}, False, "track 0 of other.mkv is PGS"),
+])
+def test_choosing_subtitles(make_project, media, tracks, file, hardsub, expected):
+    media["video.mkv"] = media["other.mkv"] = media_info(text_tracks=tracks)
+    proj = make_project(file, hardsub_all=hardsub)
+    if isinstance(expected, str):
+        with pytest.raises(PipelineError, match=f"(?s)'hardsub: true'.*01 - Pilot: {expected}"):
+            proj.scan_files()
+    else:
+        assert scanned(proj).sub_track == expected
+
+
+def test_left_out_subtitles_are_not_muxed(make_project, media):
+    media["video.mkv"] = media_info(text_tracks=[PGS])
+    assert extracted(make_project()).sub_enc is None
+
+
+@pytest.mark.parametrize("name, imported", [("a.sup", True), ("a.idx", True), ("a.srt", False)])
+def test_image_subtitle_files_are_imported(make_project, media, tools, name, imported):
+    media["subsrc1.mks"] = media_info(text_tracks=[PGS])
+    file = scanned(make_project({"sub_src": name}, hardsub_all=True))
+    assert file.sub_src == Path("work/subsrc1.mks" if imported else name)
+    assert len(tools.named("mkvmerge")) == imported
+
+
+@pytest.mark.parametrize("known, encoded", [(True, False), (False, False), (False, True)])
+def test_audio_of_unknown_size_is_measured(make_project, media, monkeypatch, known, encoded):
+    track = audio()
+    track.stream_size = 1000 if known else None
+    media["video.mkv"] = media["aud1.mkv"] = media_info(audio_tracks=[track])
+    monkeypatch.setattr(project_module, "measure_audio", lambda file, ui: 5000)
+    proj = make_project(encode_aud=encoded)
+    proj.scan_files()
+    proj.process_audio()
+    assert proj.total_audio_size == (1000 if known else 5000)
+    assert proj.files[0].aud_src == Path("video.mkv")
+
+
 def test_unknown_audio_languages_are_listed(make_project, media):
     media["a.mkv"] = media["b.mkv"] = media_info(audio_tracks=[audio(language=None)])
     proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"})

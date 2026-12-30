@@ -80,6 +80,7 @@ def test_options_can_be_left_empty():
     ({"files": [FILE | {"vid_src": 24}]}, "vid_src has to be text"),
     ({"project": {"hdr": "false"}}, "hdr has to be true or false"),
     ({"files": [FILE | {"aud_lang": False}]}, "aud_lang has to be text"), # an unquoted no, for Norwegian
+    ({"files": [FILE | {"sub_track": "nope"}]}, "sub_track has to be a whole number"),
     ({"files": [FILE | {"sub_lang": False}]}, "sub_lang has to be text"),
     ({"files": [FILE | {"hdr": "false"}]}, "hdr has to be true or false"),
     ({"project": {"cropstring": 414864020}}, "cropstring has to be text"), # an unquoted 1920:40:0:20
@@ -121,3 +122,20 @@ def test_incomplete_profiles_are_rejected(change):
     fields = vars(constants.UBP_X700) | change
     with pytest.raises((TypeError, ValueError)):
         constants.PlayerProfile(**{k: v for k, v in fields.items() if v is not ...})
+
+
+@pytest.mark.parametrize("value, expected", [("none", "none"), (None, None), (0, 0)])
+def test_subtitles_are_optional(value, expected):
+    assert load(files=[FILE | {"sub_track": value}]).files[0].sub_track == expected
+
+
+@pytest.mark.parametrize("content, problem", [
+    (None, "Can't open config.yaml: No such file"),
+    (b'vid_src: "C:\\Movies"', "(?s)isn't valid YAML.*single quotes.*line 1"),
+    (b"name: caf\xe9", "isn't saved as UTF-8"),
+])
+def test_unreadable_configs(content, problem):
+    if content is not None:
+        Path("config.yaml").write_bytes(content)
+    with pytest.raises(PipelineError, match=problem):
+        build_project_from_yaml("config.yaml")

@@ -13,6 +13,7 @@ from errors import PipelineError
 # Every external program that commands.py runs, and what provides it
 TOOLS = {
     "ffmpeg": "ffmpeg",
+    "ffprobe": "ffmpeg",
     "mkvmerge": "MKVToolNix",
     "mkvextract": "MKVToolNix",
     "mkvpropedit": "MKVToolNix",

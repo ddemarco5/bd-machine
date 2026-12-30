@@ -104,12 +104,14 @@ files:
     # YAML would read no (Norwegian) as false
     # aud_lang: "eng"
 
-    # File to take the subtitles from, either a video or a subtitle file. Defaults to vid_src
+    # File to take the subtitles from, either a video or a subtitle file (.srt, .ass, .sup,
+    # .idx, ...). Defaults to vid_src
     # sub_src: "/subtitle/path.srt"
 
-    # Subtitle track to use from sub_src, counted from 0 (default). Has to be text (SRT,
-    # ASS, ...), as image subtitles (PGS, VobSub) aren't supported. When `hardsub` is
-    # false this is converted to SRT, which loses any ASS styling
+    # Subtitle track to use from sub_src, counted from 0, or none to leave subtitles out.
+    # Defaults to the first text track, or to track 0 when `hardsub` is true. When `hardsub`
+    # is false, text (SRT, ASS, ...) is converted to SRT, which loses any ASS styling, and
+    # image subtitles (PGS, VobSub) can't be used as they can only be burned in
     sub_track: 2
 
     # Language to tag the subtitles with, like aud_lang. Defaults to the subtitle track's own

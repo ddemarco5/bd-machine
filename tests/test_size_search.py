@@ -2,12 +2,15 @@
 discs where size follows a known curve."""
 
 import math
+from pathlib import Path
 
 import pytest
 
 import constants
 from errors import PipelineError
 from models import Model, ModelType
+from project import Project
+from ui import PlainUI
 
 MINUTE = 60_000
 
@@ -183,3 +186,33 @@ def test_first_guess_weighs_sources_by_runtime(make_project, minutes, expected):
         proj.sources[0].add_data_point(crf, bitrate)
         proj.sources[2].add_data_point(crf, bitrate * 2)
     assert proj.calc_target_crf() == expected
+
+
+def test_the_hint_is_remembered(make_project, monkeypatch):
+    """Stopped during the first encode, and then resumed without the hint."""
+    crfs = []
+    def interrupted(files, crf):
+        crfs.append(crf)
+        raise KeyboardInterrupt
+    proj = make_project(ui=PlainUI())
+    monkeypatch.setattr(Project, "encode_files", lambda self, files, crf: interrupted(files, crf))
+    with pytest.raises(KeyboardInterrupt):
+        proj.process_project(crf_hint=18)
+    with pytest.raises(KeyboardInterrupt):
+        Project.load_or_build("test", ui_manager=PlainUI()).process_project()
+    with pytest.raises(KeyboardInterrupt): # given while resuming
+        Project.load_or_build("test", ui_manager=PlainUI()).process_project(crf_hint=22)
+    with pytest.raises(KeyboardInterrupt):
+        Project.load_or_build("test", ui_manager=PlainUI()).process_project()
+    assert crfs == [18, 18, 22, 22]
+
+
+def test_a_hint_does_not_save_an_unscanned_project(make_project, monkeypatch):
+    """The config couldn't be changed anymore."""
+    proj = make_project(ui=PlainUI())
+    def failing(self):
+        raise PipelineError("bad config")
+    monkeypatch.setattr(Project, "scan_files", failing)
+    with pytest.raises(PipelineError):
+        proj.process_project(crf_hint=18)
+    assert not Path("test.pkl").exists()

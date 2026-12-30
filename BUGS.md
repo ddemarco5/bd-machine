@@ -49,56 +49,34 @@ directory.
 **Suggested fix:** put each project's files in `work_dir/<project name>/`, including the test
 encodes.
 
-## Crashes and dead ends
+### 11. Some audio loses its offset from the video
 
-### 7. Crash when an audio track's size is unknown
+Audio that starts later than the video is moved to the start, putting it out of sync by that
+amount. Measured with audio that starts 0.5 seconds late:
 
-`TypeError: unsupported operand type(s) for +=: 'int' and 'NoneType'` when MediaInfo doesn't
-report a `stream_size`. Seen with AAC audio in `.mkv` and `.ts` files made by ffmpeg. The same
-audio in an `.mp4`, and AC-3 in all three, were fine.
+| Source | What happens to the audio | Offset |
+| --- | --- | --- |
+| `.mp4` | kept as it is | lost |
+| `.ts` | re-encoded | lost |
+| `.mkv` | DTS core extracted from DTS-HD | lost |
+| `.mkv`, `.ts` | kept as it is | fine |
+| `.mkv`, `.mp4` | re-encoded | fine |
 
-**Where:** the second loop of `Project.process_audio` in `project.py`
+**Where:** `mux_mkv`, `encode_audio` and `extract_elementary_dts_audio` in `commands.py`
 
-**Workaround:** for `.mkv` files, `mkvpropedit <file> --add-track-statistics-tags` should add
-the missing size. This changes the source file, and wasn't tested on one.
+**Workaround:** remux `.mp4` and `.ts` sources to `.mkv` first. There's none for DTS-HD.
 
-**Suggested fix:** work it out from the bitrate and duration, and measure the track if the
-bitrate is missing too.
+**Suggested fix:** read the offset when scanning, and pass it to mkvmerge with `--sync`.
 
-### 8. Sources with only image subtitles can't be processed
+### 12. Burned in image subtitles are far too bright in HDR
 
-PGS and VobSub subtitles aren't supported, `sub_track` defaults to 0, and there's no way to
-leave subtitles out: `sub_src: null` falls back to the video file. The project stops with
-"Can't convert bitmap subtitles", and only after the audio has been processed.
+PGS and VobSub are drawn at the top of the PQ range, about 10,000 nits. Text subtitles are
+dimmed to about 200 nits, but that works by changing the colors in the subtitle file. Affects
+HDR sources that are kept in HDR.
 
-**Where:** `Project._resolve_stream` and `Project.extract_subs_and_fonts` in `project.py`,
-`extract_sub_track` in `commands.py`
+**Where:** `_image_subs_graph` in `commands.py`
 
-**Workaround:** point `sub_src` at a text subtitle file.
+**Workaround:** use text subtitles, or `hdr: false`.
 
-**Suggested fix:** allow `sub_track: none`, and check the format when scanning. PGS could
-also be muxed as it is when it isn't being burned in, if the player supports it.
-
-### 9. An unreadable config gives a traceback
-
-A config that doesn't exist (`FileNotFoundError`) or isn't valid YAML (`yaml.YAMLError`) shows a
-traceback instead of a message. The likely cause of the second is a Windows path in double
-quotes, such as `"C:\Movies"`.
-
-**Where:** the start of `build_project_from_yaml` in `project_loader.py`
-
-**Suggested fix:** raise a `PipelineError` for both.
-
-## Wasted time
-
-### 10. Resuming without the CRF hint starts at CRF 1
-
-If a project is started with a CRF hint and stopped during its first encode, running it again
-without the hint starts a pass at CRF 1, which is slow and far too big. The hint skipped
-profiling, so the starting CRF is estimated from curves that have no data.
-
-**Where:** `Project.approach_threshhold` and `Project.calc_target_crf` in `project.py`
-
-**Workaround:** pass the hint again when resuming.
-
-**Suggested fix:** save the hint with the project, or profile first if a source has no data.
+**Suggested fix:** convert the subtitles to PQ before the overlay, with ffmpeg's `zscale` filter
+and `npl=203`. A trial of this measured about 200 nits.

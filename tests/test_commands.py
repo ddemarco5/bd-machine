@@ -177,6 +177,13 @@ def test_only_sources_too_large_for_the_player_are_scaled(tools, resolution, pro
     assert any("scale=w='min(iw,1920)':h='min(ih,1080)'" in arg for arg in command) == scaled
 
 
+def test_image_subtitles_are_drawn_after_the_other_filters(tools):
+    command = encode(tools, constants.BDP_S3700, file={"hardsub_enc": Path("work/hsub1.mks")}, cropstring="1920:800")
+    assert "-vf" not in command and option(command, "-map") == "[out]"
+    assert command.count("-i") == 2 and command[command.index("-filter_complex") - 1].endswith("hsub1.mks")
+    assert option(command, "-filter_complex").startswith("[0:v:0]crop=1920:800,split")
+
+
 def test_scalestring_replaces_the_automatic_scaling(tools):
     command = encode(tools, constants.BDP_S3700, file={"resolution": (3840, 2160)}, scalestring="1280:-2")
     assert option(command, "-vf") == "scale=1280:-2"
@@ -247,9 +254,21 @@ def test_extract_subtitles(tools, to_srt, format, codec, name):
     assert option(tools.commands[0], "-map") == "0:s:2"
 
 
-def test_bitmap_subtitles_are_refused(tools):
-    with pytest.raises(PipelineError, match="bitmap"):
-        commands.extract_sub_track(Path("video.mkv"), 0, Path("work"), "sub1", MagicMock(), True, "pgs")
+def test_audio_is_measured_by_its_packets(monkeypatch):
+    def run_tool(command, on_line, on_progress=None):
+        assert option(command, "-select_streams") == "a:1"
+        for line in lines:
+            on_line(line)
+        return 0
+    monkeypatch.setattr(commands, "run_tool", run_tool)
+    file = SimpleNamespace(aud_track=1, aud_enc=Path("video.ts"), title="Pilot")
+    ui = MagicMock()
+    lines = ["263,", "265", "some warning", "2,"] # transport streams get a comma
+    assert commands.measure_audio(file, ui) == 530
+    ui.log.assert_called_once_with("some warning")
+    lines = []
+    with pytest.raises(PipelineError, match="is empty"):
+        commands.measure_audio(file, ui)
 
 
 # --- mux_mkv ---------------------------------------------------------------
