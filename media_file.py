@@ -1,4 +1,10 @@
+import re
 from pathlib import Path
+
+
+def _safe_filename(name: str) -> str:
+    """Replace characters that Windows doesn't allow in filenames."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
 
 
 def _mkvmerge_track_id(track) -> int:
@@ -9,13 +15,19 @@ def _mkvmerge_track_id(track) -> int:
     return int((track.streamorder or "0").split("-")[-1])
 
 
-class Episode:
-    
-    def __init__(self, ep_num, vid_src, name=None, source=0, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
+class MediaFile:
+    """One video of the project, such as a movie or an episode, and everything that
+    goes with it."""
+
+    def __init__(self, vid_src, name, ep_num=None, source=0, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=0, aud_track=0):
         
         # General bookkeeping info
+        self.name = name
+        # Only for episodes of a show, and only used to name and order the output
         self.ep_num = ep_num
-        self.ep_name = str(name) if name else f"Episode {ep_num}"
+        # Position in the project counted from 1, set by Project.add_file. Unlike ep_num
+        # every file has one, so our intermediate files are named after it
+        self.number = None
         self.media_info = None
         self.hdr = False
         
@@ -24,14 +36,14 @@ class Episode:
         # This will be a string in the form of numerator/denominator to pass to ffmpeg
         self.framerate = None
         
-        # This can be set per-episode or in a project-wide variable.
+        # This can be set per-file or in a project-wide variable.
         # The actual hardsub_src value is assigned further down alongside the
         # other path-typed source attributes (aud_src/sub_src), so we only
         # initialize the companion media-info field here.
         self.hardsub_track = hardsub_track
         self.hardsub_info = None
         
-        # Index into Project.sources. Episodes that compress alike share one
+        # Index into Project.sources. Files that compress alike share one
         self.source = source
         
         # video track usage identifier
@@ -68,13 +80,28 @@ class Episode:
         self.vid_enc = None
         self.aud_enc = None
         self.sub_enc = None
-        # Only populated when this episode is locally hardsubbed
+        # Only populated when this file is locally hardsubbed
         # (i.e. hardsub_src is set but the project is not in hardsub_all mode).
         self.hardsub_enc = None
         
         # Have we finished processing
         self.final = None
         
+    @property
+    def title(self) -> str:
+        """What to call this file in messages, "01 - Pilot" or just "Some Movie"."""
+        return self.name if self.ep_num is None else f"{self.ep_num:02} - {self.name}"
+
+    @property
+    def output_filename(self) -> str:
+        return _safe_filename(self.title) + ".mkv"
+
+    def clashes_with(self, other) -> bool:
+        """Is `other` the same episode, or would it be written to the same output file?"""
+        same_episode = self.ep_num is not None and self.ep_num == other.ep_num
+        # Windows doesn't care about case
+        return same_episode or self.output_filename.lower() == other.output_filename.lower()
+
     # resets audio and video processing status    
     def reset(self, video=True, audio=False):
         if video:

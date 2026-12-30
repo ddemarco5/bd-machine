@@ -70,11 +70,11 @@ def test_narrow_windows_drop_stats_to_keep_the_status(panel, width, stats):
 def test_a_long_status_does_not_cost_a_wide_window_its_stats(panel):
     manager = panel(120)
     manager.update_encode_stats(STATS)
-    manager.update_status("CRF 19.75 | Processing " + "a very long episode name " * 5)
+    manager.update_status("CRF 19.75 | Processing " + "a very long file name " * 5)
     assert "frame 145000" in rows(manager)[1]
 
 
-@pytest.mark.parametrize("width, episode, overall, history", [
+@pytest.mark.parametrize("width, file, overall, history", [
     (80, "0:15:00 left", "3/12, 4:15:00 left", "elapsed"),
     (56, "0:15:00 left", "3/12, 4:15:00 left", "elapsed"),
     (55, "0:15:00 left", "3/12", "Pass 5"),
@@ -82,31 +82,31 @@ def test_a_long_status_does_not_cost_a_wide_window_its_stats(panel):
     (43, "%", "%", "%"),
     (30, "%", "%", "%"),
 ])
-def test_narrow_windows_shorten_the_details(panel, width, episode, overall, history):
+def test_narrow_windows_shorten_the_details(panel, width, file, overall, history):
     manager = panel(width)
     manager.update_pass(5)
     manager.update_overall_progress(3, 12, later_ms=8 * 3_600_000)
     manager.update_encode_stats(Progress(position_ms=1_800_000, speed=2.0), duration_ms=3_600_000)
     bars = rows(manager, width)[2:]
-    assert [bar.endswith(end) for bar, end in zip(bars, (episode, overall, history))] == [True] * 3, bars
+    assert [bar.endswith(end) for bar, end in zip(bars, (file, overall, history))] == [True] * 3, bars
     assert all(bar.index("]") - bar.index("[") > 10 for bar in bars)
 
 def rows(manager, width=120):
     return [manager.term.strip_seqs(row) for row in manager._panel_rows(width)]
 
 
-def test_time_left_for_the_episode_and_the_pass(panel):
+def test_time_left_for_the_file_and_the_pass(panel):
     manager = panel(120)
     manager.update_pass(5)
     manager.update_overall_progress(3, 12, later_ms=8 * 3_600_000)
     manager.update_encode_stats(Progress(position_ms=1_800_000, speed=2.0), duration_ms=3_600_000)
-    _, _, episode, overall, history = rows(manager)
-    assert episode.endswith("%  0:15:00 left")
+    _, _, file, overall, history = rows(manager)
+    assert file.endswith("%  0:15:00 left")
     assert overall.endswith("%  3/12, 4:15:00 left")
     assert "Pass 5, 0:00:0" in history and history.endswith(" elapsed")
 
 
-def test_overall_moves_with_the_current_episode(panel):
+def test_overall_moves_with_the_current_file(panel):
     manager = panel(120)
 
     def overall():
@@ -115,9 +115,9 @@ def test_overall_moves_with_the_current_episode(panel):
     seen = []
     for done in (0, 1):
         manager.update_overall_progress(done, 2)
-        seen.append(overall()) # the last episode's 100% doesn't count towards the next one
+        seen.append(overall()) # the last file's 100% doesn't count towards the next one
         for percent in (50, 100):
-            manager.update_episode_progress(percent)
+            manager.update_file_progress(percent)
             seen.append(overall())
     assert seen == [0, 25, 50, 50, 75, 100]
 
@@ -129,17 +129,17 @@ def test_overall_does_not_go_back_for_the_muxing(panel):
     manager = panel(120)
     manager.update_overall_progress(0, 2)
     seen = []
-    for task in ("Ep", "Mux"):
+    for task in ("File", "Mux"):
         manager.update_task(task, 1, 2)
         for percent in (0, 50, 100):
-            manager.update_episode_progress(percent)
+            manager.update_file_progress(percent)
             seen.append(round(manager._overall_pct()))
     assert seen == [0, 25, 50, 50, 50, 50]
 
 
 def test_a_new_task_starts_from_nothing_and_its_name_fits(panel):
     manager = panel(120)
-    manager.update_episode_progress(100)
+    manager.update_file_progress(100)
     manager.update_task("Profile", 2, 4)
     assert rows(manager)[2].startswith("Profile 2/4: [")
     assert "]   0%" in rows(manager)[2]
@@ -147,7 +147,7 @@ def test_a_new_task_starts_from_nothing_and_its_name_fits(panel):
 
 def test_everything_is_full_once_complete(panel):
     manager = panel(120)
-    manager.update_episode_progress(100)
+    manager.update_file_progress(100)
     manager.update_overall_progress(2, 2)
     assert all("100%" in row for row in rows(manager)[2:4])
 

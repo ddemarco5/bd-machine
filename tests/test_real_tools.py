@@ -84,10 +84,10 @@ def test_whole_project(clips, profile, crf_hint):
 
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: {profile}}}
-episodes:
+files:
   - {{ep_num: 1, vid_src: "{(clips / 'sdr.mkv').as_posix()}", name: "Who: What?", hardsub_track: 1}}
-  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}", source: 2}}
-  - {{ep_num: 3, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}
+  - {{ep_num: 2, vid_src: "{(clips / 'hdr.mkv').as_posix()}", aud_src: "{(clips / 'separate.mka').as_posix()}", source: 2, name: Second}}
+  - {{vid_src: "{(clips / 'hdr.mkv').as_posix()}", name: Some Movie}}
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
     proj.TARGET_SIZE = 2_500_000
@@ -96,7 +96,7 @@ episodes:
 
     assert proj.project_state is proj.state.DONE
     assert sum(f.stat().st_size for f in Path("out").iterdir()) <= proj.TARGET_SIZE
-    first, second, third = (Path("out") / name for name in ("01 - Who_ What_.mkv", "02 - Episode 2.mkv", "03 - Episode 3.mkv"))
+    first, second, third = (Path("out") / name for name in ("01 - Who_ What_.mkv", "02 - Second.mkv", "Some Movie.mkv"))
 
     # MP3 kept, forced subtitles burned in, full subtitles kept as a track
     info = MediaInfo.parse(first)
@@ -125,16 +125,16 @@ def test_muxing_finds_tracks_in_any_order(clips, name, order):
            *(arg for kind in order for arg in (f"-c:{kind}", inputs[kind][1])), name)
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: BDP_S3700}}
-episodes: [{{ep_num: 1, vid_src: {name}}}]
+files: [{{name: Movie, vid_src: {name}}}]
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
-    proj.scan_episodes()
+    proj.scan_files()
     proj.process_audio()
     proj.extract_subs_and_fonts()
-    [ep] = proj.episodes
-    ep.vid_enc = clips / "sdr.mkv" # only its video is used
-    proj.finalize_episode(ep)
-    info = MediaInfo.parse(ep.final)
+    [file] = proj.files
+    file.vid_enc = clips / "sdr.mkv" # only its video is used
+    proj.finalize_file(file)
+    info = MediaInfo.parse(file.final)
     assert (len(info.video_tracks), len(info.audio_tracks), len(info.text_tracks)) == (1, 1, int("s" in order))
 
 
@@ -143,12 +143,12 @@ def test_hdr_project_keeps_its_metadata(clips):
         pytest.skip("can't encode with hevc_nvenc here")
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700, hdr: true}}
-episodes: [{{ep_num: 1, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
+files: [{{name: Movie, vid_src: "{(clips / 'hdr.mkv').as_posix()}"}}]
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
-    proj.scan_episodes()
-    proj.encode_vid(proj.episodes[0], 30.0)
-    video = MediaInfo.parse(proj.episodes[0].vid_enc).video_tracks[0]
+    proj.scan_files()
+    proj.encode_vid(proj.files[0], 30.0)
+    video = MediaInfo.parse(proj.files[0].vid_enc).video_tracks[0]
     assert (video.hdr_format, video.transfer_characteristics) == ("SMPTE ST 2086", "PQ")
 
 

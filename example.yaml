@@ -2,7 +2,7 @@
 # and show an example value rather than their default.
 #
 # The project is named after this file, and its progress is saved to <name>.pkl in
-# the directory you run from. Once that exists, changes to episodes in here are
+# the directory you run from. Once that exists, changes to files in here are
 # ignored and removed project options keep their old value, so delete it to start over.
 #
 # Relative paths start from the directory you run from, not from this file.
@@ -12,11 +12,11 @@ project:
   # --- Required ---
 
   # Where intermediate files go (encoded video, audio and extracted subtitles).
-  # They're named by episode number only, so don't share it between unfinished projects.
+  # They're numbered by position in `files`, so don't share it between unfinished projects.
   # This and the two directories below are created if missing.
   work_dir: workspace
 
-  # Where the finished episodes go, as "<ep_num> - <name>.mkv"
+  # Where the finished files go, as "<name>.mkv", or "<ep_num> - <name>.mkv" for episodes
   output_dir: encoded
 
   # Fonts for burned in subtitles. Fonts attached to the source mkv are extracted to
@@ -31,7 +31,7 @@ project:
 
   # --- Optional ---
 
-  # Size that all of the episodes together should fill
+  # Size that all of the files together should fill
   #   BD_SIZE:    single layer BD-R, 25GB (default)
   #   BD_DL_SIZE: dual layer BD-R, 50GB
   target_size: BD_SIZE
@@ -42,8 +42,8 @@ project:
   # SDR sources stay SDR either way
   hdr: true
 
-  # true:  burn each episode's sub_track into the video, leaving no subtitle track in
-  #        the output. The hardsub_src and hardsub_track episode options are ignored
+  # true:  burn each file's sub_track into the video, leaving no subtitle track in
+  #        the output. The hardsub_src and hardsub_track file options are ignored
   # false: include sub_track as a subtitle track that can be turned off (default)
   hardsub: true
 
@@ -65,23 +65,25 @@ project:
   #   UBP_X700 (hevc_nvenc): hq, uhq, ... (default: uhq)
   # videotune: uhq
 
-episodes:
+# Everything to put on the disc, such as the episodes of a show or a couple of movies
+files:
     # --- Required ---
 
-    # Episode number, a whole number without quotes. Has to be unique
-  - ep_num: 1
-
     # File to take the video from
-    vid_src: "/video/path.mkv"
+  - vid_src: "/video/path.mkv"
+
+    # Used as the output filename. Keep the quotes, YAML would read 1917 or 007 as a number
+    name: "Pilot"
 
     # --- Optional ---
 
-    # Used in the output filename. Defaults to "Episode <ep_num>"
-    name: "Episode 1"
+    # Episode number, a whole number without quotes. Put in front of the output filename,
+    # as in "01 - Pilot.mkv". Leave it out for movies
+    ep_num: 1
 
     # Number of the video source this is from, such as a disc or a release, counted from 1
-    # (default). Sources compress differently, so the first episode of each one is test
-    # encoded to estimate the quality that fills the disc. Give episodes that look very
+    # (default). Sources compress differently, so the first file of each one is test
+    # encoded to estimate the quality that fills the disc. Give files that look very
     # different their own number, the rest can leave this out
     # source: 1
 
@@ -106,8 +108,8 @@ episodes:
     # hardsub_src: "/subtitle/forced.ass"
     # hardsub_track: 0
 
-  - ep_num: 2
-    vid_src: "/video/path.mkv"
+  # A movie, which would be written to "Some Movie.mkv"
+  - vid_src: "/video/path.mkv"
+    name: "Some Movie"
     aud_track: 0
     sub_track: 2
-    name: "Episode 2"

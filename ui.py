@@ -6,7 +6,7 @@ Layout of the panel (top to bottom):
     [ scrollback region      ]   <- native terminal scroll (bottom-up)
     [ ─────────────────────── ]   <- separator
     [ Status:    <text>       ]
-    [ <ep label> [bar] NNN%   ]
+    [ <file label> [bar] NNN% ]
     [ Overall:   [bar] NNN%   ]
     [ History:   <blocks>     ]
 
@@ -90,7 +90,7 @@ class PlainUI:
     def update_task(self, name: str, number: int, total: int):
         pass
 
-    def update_episode_progress(self, percent: float):
+    def update_file_progress(self, percent: float):
         pass
 
     def update_overall_progress(self, current: int, total: int, later_ms: float = 0):
@@ -121,7 +121,7 @@ class PlainUI:
 
 
 class UIManager(PlainUI):
-    BOTTOM_ROWS = 5         # separator + status + episode bar + overall bar + history bar
+    BOTTOM_ROWS = 5         # separator + status + file bar + overall bar + history bar
     LABEL_W = 13            # fixed left-column width so bars line up
     # Fixed right-column widths, so bars don't move as times change
     DETAILS_W = 24
@@ -153,14 +153,14 @@ class UIManager(PlainUI):
         self._status = "Initializing..."
         self._stats = None      # Progress of the running ffmpeg
         self._duration_ms = 0   # how long its output will be, 0 if unknown
-        self._later_ms = 0      # total duration of the episodes after this one
+        self._later_ms = 0      # total duration of the files after this one
         self._pass = None
         self._started = time.monotonic()
         self._asking = False
-        self._ep_text = "No episode"
-        self._ep_pct = 0.0
-        self._ep_done = 0.0     # the furthest that got during this episode
-        self._ov_current = 0    # finished episodes
+        self._file_text = "No file"
+        self._file_pct = 0.0
+        self._file_done = 0.0   # the furthest that got during this file
+        self._ov_current = 0    # finished files
         self._ov_total = 0
         self._running = False
         self._size = (0, 0)
@@ -363,7 +363,7 @@ class UIManager(PlainUI):
         return f"{minutes // 60}:{minutes % 60:02}:{seconds:02}"
 
     def _times_left(self):
-        """How long this episode and this pass will still take, "" where we can't tell."""
+        """How long this file and this pass will still take, "" where we can't tell."""
         if self._stats is None or not self._stats.speed or not self._duration_ms:
             return "", ""
         left = max(0.0, self._duration_ms - self._stats.position_ms)
@@ -400,25 +400,25 @@ class UIManager(PlainUI):
         return left + self.term.rjust(right, w - self.term.length(left))
 
     def _overall_pct(self):
-        """How much of the pass is done, including the current episode. An episode's
+        """How much of the pass is done, including the current file. A file's
         bar starts over for its muxing, which is too short to count separately.
         """
         if self._ov_total <= 0:
             return 0.0
-        return min(100.0, (self._ov_current * 100 + self._ep_done) / self._ov_total)
+        return min(100.0, (self._ov_current * 100 + self._file_done) / self._ov_total)
 
     def _panel_rows(self, w):
         """The rows of the panel, none of them wider than `w`."""
-        ep_left, pass_left = self._times_left()
+        file_left, pass_left = self._times_left()
         elapsed = f"{self._time(self._elapsed())} elapsed"
-        episodes = f"{self._ov_current}/{self._ov_total}"
-        # The pass only has a time left once there are episodes in it
-        overall = f"{episodes}, {pass_left}" if pass_left and self._pass else episodes
+        files = f"{self._ov_current}/{self._ov_total}"
+        # The pass only has a time left once there are files in it
+        overall = f"{files}, {pass_left}" if pass_left and self._pass else files
         history = f"Pass {self._pass}, {elapsed}" if self._pass else elapsed
         # What to put to the right of each bar, from the most to the least room it needs
         for details, details_w in (
-            ((ep_left, overall, history), self.DETAILS_W),
-            ((ep_left, episodes, f"Pass {self._pass}" if self._pass else ""), self.SHORT_DETAILS_W),
+            ((file_left, overall, history), self.DETAILS_W),
+            ((file_left, files, f"Pass {self._pass}" if self._pass else ""), self.SHORT_DETAILS_W),
             (("", "", ""), 0),
         ):
             details = [f"  {d}" if d else "" for d in details]
@@ -432,7 +432,7 @@ class UIManager(PlainUI):
         rows = [
             self._divider(w),
             self._status_row(w),
-            self._label(self._ep_text + ":") + self._bar(self._ep_pct, bar_w) + details[0],
+            self._label(self._file_text + ":") + self._bar(self._file_pct, bar_w) + details[0],
             self._label("Overall:") + self._bar(self._overall_pct(), bar_w) + details[1],
             self._label("History:") + self._history_bar(bar_w) + details[2],
         ]
@@ -498,26 +498,26 @@ class UIManager(PlainUI):
             self._refresh_panel()
 
     def update_task(self, name: str, number: int, total: int):
-        """Name what the episode's progress bar is for, and start it from 0."""
+        """Name what the file's progress bar is for, and start it from 0."""
         with self._lock:
-            self._ep_text = f"{name} {number}/{total}"
-            self._ep_pct = 0.0
+            self._file_text = f"{name} {number}/{total}"
+            self._file_pct = 0.0
             self._refresh_panel()
 
-    def update_episode_progress(self, percent: float):
+    def update_file_progress(self, percent: float):
         with self._lock:
-            self._ep_pct = max(0.0, min(100.0, percent))
-            self._ep_done = max(self._ep_done, self._ep_pct)
+            self._file_pct = max(0.0, min(100.0, percent))
+            self._file_done = max(self._file_done, self._file_pct)
             self._refresh_panel()
 
     def update_overall_progress(self, current: int, total: int, later_ms: float = 0):
-        """`later_ms` is the duration of everything to encode after the current episode."""
+        """`later_ms` is the duration of everything to encode after the current file."""
         with self._lock:
             self._later_ms = later_ms
             self._ov_current, self._ov_total = current, total
             if current < total:
-                # On to the next episode, so don't count the last one's progress towards it
-                self._ep_pct = self._ep_done = 0.0
+                # On to the next file, so don't count the last one's progress towards it
+                self._file_pct = self._file_done = 0.0
             self._refresh_panel()
 
     def update_pass(self, number: int):

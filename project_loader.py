@@ -15,10 +15,10 @@ Schema (see example.yaml):
       scalestring: <str>       # optional
       videotune: <str>         # optional
 
-    episodes:
-      - ep_num: <int>          # required, unique
-        vid_src: <path>        # required
-        name: <str>            # optional
+    files:
+      - vid_src: <path>        # required
+        name: <str>            # required
+        ep_num: <int>          # optional, for episodes of a show
         source: <int>          # optional, counted from 1, default 1
         aud_track: <int>       # optional, default 0
         sub_track: <int>       # optional, default 0
@@ -36,8 +36,8 @@ from pathlib import Path
 import yaml
 
 import constants
-from episode import Episode
 from errors import PipelineError
+from media_file import MediaFile
 from project import Project
 
 
@@ -70,7 +70,7 @@ def _number(key, value):
 
 
 def _source(key, value):
-    # Counted from 1 in the YAML, but Episode wants an index
+    # Counted from 1 in the YAML, but MediaFile wants an index
     if _number(key, value) == 0:
         raise PipelineError(f"{key} is counted from 1, not 0")
     return value - 1
@@ -79,6 +79,12 @@ def _source(key, value):
 def _text(key, value):
     if not isinstance(value, str):
         raise PipelineError(f"{key} has to be text, put quotes around it (YAML read it as {value!r})")
+    return value
+
+
+def _name(key, value):
+    if not _text(key, value).strip():
+        raise PipelineError(f"{key} can't be empty")
     return value
 
 
@@ -101,10 +107,11 @@ OPTIONAL_SETTINGS = {
 REQUIRED_SETTINGS = ("work_dir", "output_dir", "fonts_dir", "profile")
 PROJECT_KEYS = {*REQUIRED_SETTINGS, *OPTIONAL_SETTINGS}
 
-# Episode keys -> conversion. Any that aren't listed are passed on as they are.
-EPISODE_SETTINGS = {
-    "ep_num": _number,
+# File keys -> conversion. Any that aren't listed are passed on as they are.
+FILE_SETTINGS = {
     "vid_src": _text,
+    "name": _name,
+    "ep_num": _optional(_number),
     "source": _source,
     "aud_src": _optional(_text),
     "sub_src": _optional(_text),
@@ -154,9 +161,13 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     _check_unknown(proj_cfg, PROJECT_KEYS, f"{yaml_path}: 'project'")
     _require(proj_cfg, REQUIRED_SETTINGS, f"{yaml_path}: 'project'")
 
-    episodes_cfg = config.get("episodes") or []
-    if not isinstance(episodes_cfg, list):
-        raise PipelineError(f"{yaml_path}: 'episodes' must be a list")
+    if "episodes" in config:
+        raise PipelineError(f"{yaml_path}: the 'episodes' section is now called 'files', "
+                            "where 'name' is required and 'ep_num' is optional")
+    _check_unknown(config, {"project", "files"}, yaml_path)
+    files_cfg = config.get("files")
+    if not files_cfg or not isinstance(files_cfg, list):
+        raise PipelineError(f"{yaml_path}: 'files' must be a list with at least one file")
 
     # --- Project-level setup ---
     # Use the YAML filename (without extension) as the project name.
@@ -172,24 +183,27 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
         if key in proj_cfg:
             setattr(proj, attr, convert(key, proj_cfg[key]))
 
-    # --- Episodes ---
-    # Build Episode instances directly from each YAML entry and hand them to
-    # the project. The accepted keys are derived from Episode.__init__'s
-    # signature so adding a new field to Episode is picked up here
-    # automatically — no Project.add_episode passthrough to keep in sync.
-    ep_keys = set(inspect.signature(Episode.__init__).parameters) - {"self"}
-    seen = set()
-    for i, ep in enumerate(episodes_cfg, start=1):
-        where = f"{yaml_path}: episode entry {i}"
-        _check_mapping(ep, where)
-        _require(ep, ["ep_num", "vid_src"], where)
-        _check_unknown(ep, ep_keys, f"{yaml_path}: episode {ep['ep_num']!r}")
-        settings = {key: EPISODE_SETTINGS[key](f"{where}: {key}", value) if key in EPISODE_SETTINGS else value
-                    for key, value in ep.items()}
-        if ep["ep_num"] in seen:
-            raise PipelineError(f"{where} has the same ep_num as an earlier one: {ep['ep_num']}")
-        seen.add(ep["ep_num"])
-        episode = Episode(**settings)
-        proj.add_episode(episode)
+    # --- Files ---
+    # Build MediaFile instances directly from each YAML entry and hand them to
+    # the project. The accepted keys are derived from MediaFile.__init__'s
+    # signature so adding a new field to MediaFile is picked up here
+    # automatically — no Project.add_file passthrough to keep in sync.
+    file_keys = set(inspect.signature(MediaFile.__init__).parameters) - {"self"}
+    files = []
+    for i, cfg in enumerate(files_cfg, start=1):
+        where = f"{yaml_path}: file entry {i}"
+        _check_mapping(cfg, where)
+        _check_unknown(cfg, file_keys, where)
+        _require(cfg, ["vid_src", "name"], where)
+        settings = {key: FILE_SETTINGS[key](f"{where}: {key}", value) if key in FILE_SETTINGS else value
+                    for key, value in cfg.items()}
+        file = MediaFile(**settings)
+        for other, earlier in enumerate(files, start=1):
+            if file.clashes_with(earlier):
+                raise PipelineError(f"{where} has the same ep_num or output filename as entry {other}: "
+                                    f"{file.title!r} and {earlier.title!r}")
+        files.append(file)
+    for file in files:
+        proj.add_file(file)
 
     return proj

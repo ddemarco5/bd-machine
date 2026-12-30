@@ -40,15 +40,15 @@ def _ffmpeg_command(infile, args, outfile, global_args=()) -> list:
 
 def _run_ffmpeg(command, ui_manager: UIManager, task: str, duration_ms: float = 0) -> None:
     """Run a command from _ffmpeg_command. `duration_ms` is how long its output will
-    be, leave it out to not move the episode's progress bar.
+    be, leave it out to not move the file's progress bar.
     """
     def show_progress(progress):
         ui_manager.update_encode_stats(progress, duration_ms)
         if duration_ms > 0:
-            ui_manager.update_episode_progress(min(100.0, progress.position_ms / duration_ms * 100))
+            ui_manager.update_file_progress(min(100.0, progress.position_ms / duration_ms * 100))
 
     if duration_ms > 0:
-        ui_manager.update_episode_progress(0.0)
+        ui_manager.update_file_progress(0.0)
     try:
         _run(command, ui_manager, task, on_progress=show_progress)
     finally:
@@ -59,14 +59,14 @@ MKVTOOL_PROGRESS = re.compile(r"\D*(\d{1,3})\s*%")
 
 def _run_mkvtool(command, ui_manager: UIManager, task: str, show_progress=True) -> None:
     """Run an MKVToolNix command, which exit 1 for "finished, with warnings". Its
-    progress moves the episode's progress bar, unless `show_progress` is off.
+    progress moves the file's progress bar, unless `show_progress` is off.
     """
     def show_line(line):
         match = MKVTOOL_PROGRESS.fullmatch(line)
         if not match:
             ui_manager.log(line)
         elif show_progress:
-            ui_manager.update_episode_progress(float(match[1]))
+            ui_manager.update_file_progress(float(match[1]))
 
     _run(command, ui_manager, task, on_line=show_line, warning_code=1)
 
@@ -79,22 +79,18 @@ def _escape_filter_path(path) -> str:
     option = re.sub(r"([\\':])", r"\\\1", path.absolute().as_posix())
     return re.sub(r"([\\'\[\],;])", r"\\\1", option)
 
-def _safe_filename(name: str) -> str:
-    """Replace characters that Windows doesn't allow in filenames."""
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
-
-def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
-    filename = "aud" + str(episode.ep_num) + ".mkv"
+def encode_audio(file, out_path, profile, ui_manager: UIManager) -> Path:
+    filename = "aud" + str(file.number) + ".mkv"
     
-    command = _ffmpeg_command(episode.aud_src, [
+    command = _ffmpeg_command(file.aud_src, [
         "-c:a", profile.audio_codec,
         #"-b:a", profile.audio_bitrate,
         "-q:a", profile.audio_qual,
         "-ac", "2",
-        "-map", "a:" + str(episode.aud_track),
+        "-map", "a:" + str(file.aud_track),
         "-map_metadata", "-1",
     ], out_path / filename)
-    _run_ffmpeg(command, ui_manager, f"Encoding audio for episode {episode.ep_num}", episode.duration_src)
+    _run_ffmpeg(command, ui_manager, f"Encoding audio for {file.title}", file.duration_src)
     # ffmpeg aac bug, stream size isn't correctly written to output file.
     # we need to run mkvpropedit to manually correct this.
     # This is safe to do blindly because the tool is included with mkvtoolsnix
@@ -102,18 +98,18 @@ def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
                (out_path / filename).absolute(),
                "--add-track-statistics-tags"]
     # This follows straight after the encode, so leave the bar where it ended
-    _run_mkvtool(command, ui_manager, f"Tagging audio for episode {episode.ep_num}", show_progress=False)
+    _run_mkvtool(command, ui_manager, f"Tagging audio for {file.title}", show_progress=False)
     return out_path / filename
 
-def extract_elementary_dts_audio(episode, out_path, ui_manager: UIManager) -> Path:
-    filename = "aud" + str(episode.ep_num) + ".dts"
+def extract_elementary_dts_audio(file, out_path, ui_manager: UIManager) -> Path:
+    filename = "aud" + str(file.number) + ".dts"
     
-    command = _ffmpeg_command(episode.aud_src, [
-        "-map", "a:" + str(episode.aud_track),
+    command = _ffmpeg_command(file.aud_src, [
+        "-map", "a:" + str(file.aud_track),
         "-c:a", "copy",
         "-bsf:a", "dca_core",
     ], out_path / filename)
-    _run_ffmpeg(command, ui_manager, f"Extracting DTS audio for episode {episode.ep_num}", episode.duration_src)
+    _run_ffmpeg(command, ui_manager, f"Extracting DTS audio for {file.title}", file.duration_src)
     return out_path / filename
 
 # Everything describing an HDR picture that ffmpeg carries along with each frame
@@ -122,14 +118,14 @@ HDR_SIDE_DATA = ("MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL", "DYNAMIC_H
 
 
 # The encode settings deliberately have no defaults, so a caller can't leave one out unnoticed
-def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, *,
+def encode_video(file, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, *,
                  cropstring, scalestring, videotune, keephdr, two_pass,
                  start_time=None, stop_time=None) -> Path:
   
     # TODO: for dolby vision this will need to be changed to ts or mp4 (depending on audio)
-    outfile = out_path / ("vid" + str(episode.ep_num) + ".mkv")
+    outfile = out_path / ("vid" + str(file.number) + ".mkv")
     use_nvenc = profile.video_codec == "hevc_nvenc"
-    tonemap = episode.hdr and not keephdr
+    tonemap = file.hdr and not keephdr
 
     # build the level-setting string based on the encoder chosen
     if profile.video_codec == "libx264" or \
@@ -196,8 +192,8 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
     hwinit = ["-init_hw_device", gpustring] if tonemap or not use_nvenc else []
 
     filters = []
-    if episode.interlaced:
-        print("Interlaced episode detected, deinterlacing")
+    if file.interlaced:
+        print("Interlaced file detected, deinterlacing")
         filters.append("yadif=mode=0:parity=-1:deint=all")
 
     if cropstring:
@@ -208,14 +204,14 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         print(f"Scalestring detected: {scalestring}")
         filters.append(f"scale={scalestring}")
 
-    if ((hardsub_all and episode.sub_enc) or 
-        episode.hardsub_enc):
+    if ((hardsub_all and file.sub_enc) or 
+        file.hardsub_enc):
         if hardsub_all:
             print("Adding global hardsub")
-            sub_source = episode.sub_enc
+            sub_source = file.sub_enc
         else:
             print("Adding local hardsub")
-            sub_source = episode.hardsub_enc
+            sub_source = file.hardsub_enc
         subpath = _escape_filter_path(sub_source)
         fontpath = _escape_filter_path(fontsdir)
         filters.append(f"subtitles=filename={subpath}:fontsdir={fontpath}")
@@ -228,26 +224,26 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
                     f"format={profile.pixel_format}"]
         # The encoder would write these to our SDR file. libplacebo reads them, so this goes last
         filters += [f"sidedata=mode=delete:type={type}" for type in HDR_SIDE_DATA]
-    elif episode.hdr:
+    elif file.hdr:
         print("HDR source detected and our target video will also be hdr")
 
     filter_args = ["-vf", ",".join(filters)] if filters else []
 
-    # Options that only apply to some episodes or projects
+    # Options that only apply to some files or projects
     extra_args = []
 
-    # Add the rate if it's specificed in the episode
-    if episode.framerate:
-        print("adding framerate " + episode.framerate)
-        extra_args += ["-r", episode.framerate]
+    # Add the rate if it's specificed in the file
+    if file.framerate:
+        print("adding framerate " + file.framerate)
+        extra_args += ["-r", file.framerate]
 
     # Add a start time if specified
-    if start_time and episode.duration_src:
+    if start_time and file.duration_src:
         print(f"adding a start time of {start_time}")
         extra_args += ["-ss", str(start_time)]
 
     # Add a stop time if our video duration exceeds what is specified
-    if stop_time and episode.duration_src:
+    if stop_time and file.duration_src:
         print("adding a stop time of " + stop_time)
         extra_args += ["-t", stop_time]
 
@@ -261,20 +257,20 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         print(f"enabling '-strict unofficial' to keep hdr")
         extra_args += ["-strict", "unofficial"]
 
-    command = _ffmpeg_command(episode.vid_src, [
+    command = _ffmpeg_command(file.vid_src, [
         "-c:v", profile.video_codec,
         *encoder_args,
-        "-map", "v:" + str(episode.vid_track),
+        "-map", "v:" + str(file.vid_track),
         *filter_args,
         "-map_metadata", "-1",
         *extra_args,
     ], outfile, global_args=hwinit)
 
-    duration_ms = episode.duration_src
+    duration_ms = file.duration_src
     if stop_time and duration_ms:
         hours, minutes, seconds = (float(part) for part in stop_time.split(":"))
         duration_ms = min(duration_ms, (hours * 3600 + minutes * 60 + seconds) * 1000)
-    _run_ffmpeg(command, ui_manager, f"Encoding video for episode {episode.ep_num}", duration_ms)
+    _run_ffmpeg(command, ui_manager, f"Encoding video for {file.title}", duration_ms)
     return outfile
 
 def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager: UIManager):
@@ -316,18 +312,13 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
     _run_ffmpeg(command, ui_manager, f"Extracting {fmt or 'unknown'} subtitles to {outfile.name}")
     return outfile
 
-def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> Path:
-    # We want 2 digts for our episode number string unless we need more
-    if episode.ep_num <= 99:
-        ep_num_str = "{:02d}".format(int(episode.ep_num))
-    else:
-        ep_num_str = str(episode.ep_num)
-    outfile = out_path / (ep_num_str + " - " + _safe_filename(episode.ep_name) + ".mkv")
+def mux_mkv(file, out_path, ui_manager: UIManager, hardsub_global=False) -> Path:
+    outfile = out_path / file.output_filename
     
-    #aud_track = episode.audio_info.audio_tracks[episode.aud_track].streamorder
-    # aud_track = episode.audio_info.audio_tracks[episode.aud_track].stream_identifier
-    vid_track = str(episode.get_vid_tracknum_absolute())
-    aud_track = str(episode.get_aud_tracknum_absolute())
+    #aud_track = file.audio_info.audio_tracks[file.aud_track].streamorder
+    # aud_track = file.audio_info.audio_tracks[file.aud_track].stream_identifier
+    vid_track = str(file.get_vid_tracknum_absolute())
+    aud_track = str(file.get_aud_tracknum_absolute())
     if os.name == "nt":
         lang = "en"
     else:
@@ -346,28 +337,28 @@ def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> P
         "--default-track-flag", "0",
         "--no-audio", "--no-subtitles",  "--no-attachments",
         "--language", "0:und",
-        "(", episode.vid_enc.absolute(), ")", # video track
+        "(", file.vid_enc.absolute(), ")", # video track
         "--audio-tracks", aud_track,
         "--no-track-tags", "--no-global-tags",
         "--track-name", f"{aud_track}:",
         "--default-track-flag", aud_track,
         "--no-video", "--no-subtitles", "--no-chapters", "--no-attachments",
         "--language", f"{aud_track}:eng", # audio track
-        "(", episode.aud_enc.absolute(), ")",
+        "(", file.aud_enc.absolute(), ")",
     ]
     
     track_order = ["--track-order", f"0:0,1:{aud_track}"]
-    # If we aren't hardsubbing the episode (either project-wide via
-    # hardsub_global or per-episode via hardsub_enc), include the sub track.
-    # Episodes without any subtitles have no sub_enc at all.
-    if episode.sub_enc and (not hardsub_global or episode.hardsub_enc):
-        sub_track = str(episode.get_sub_tracknum_absolute())
+    # If we aren't hardsubbing the file (either project-wide via
+    # hardsub_global or per-file via hardsub_enc), include the sub track.
+    # Files without any subtitles have no sub_enc at all.
+    if file.sub_enc and (not hardsub_global or file.hardsub_enc):
+        sub_track = str(file.get_sub_tracknum_absolute())
         command = command + ["--no-video", "--no-audio", "--no-chapters", "--no-track-tags", "--no-global-tags","--no-attachments"]
         command = command + ["--subtitle-tracks", sub_track]
         command = command + ["--language", f"{sub_track}:eng"]
         command = command + ["--track-name", f"{sub_track}:"]
         command = command + ["--default-track-flag", sub_track]
-        command = command + ["(", episode.sub_enc.absolute(), ")"]
+        command = command + ["(", file.sub_enc.absolute(), ")"]
         track_order[1] = track_order[1] + f",2:{sub_track}"
     
     # Append the track orders

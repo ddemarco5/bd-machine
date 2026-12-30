@@ -19,11 +19,11 @@ def option(command, name):
     return command[command.index(name) + 1]
 
 
-def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, episode=(), **settings):
-    ep = SimpleNamespace(**dict(ep_num=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, hdr=False,
-                                interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(episode))
+def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, file=(), **settings):
+    file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, hdr=False,
+                                interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(file))
     settings = dict(cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) | settings
-    out = commands.encode_video(ep, Path("work"), profile, crf, hardsub_all, Path("fonts"), MagicMock(), **settings)
+    out = commands.encode_video(file, Path("work"), profile, crf, hardsub_all, Path("fonts"), MagicMock(), **settings)
     command = tools.commands[-1]
     assert command[-1] == str(out.absolute())
     return command
@@ -33,7 +33,7 @@ def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, episode
 
 def test_failure_names_the_task_tool_and_code(tools):
     tools.exit_codes["ffmpeg"] = 8
-    with pytest.raises(PipelineError, match="Encoding video for episode 1 failed: ffmpeg exited with code 8"):
+    with pytest.raises(PipelineError, match="Encoding video for 01 - Pilot failed: ffmpeg exited with code 8"):
         encode(tools)
 
 
@@ -62,13 +62,13 @@ def test_mkvtoolnix_progress_moves_the_bar_instead_of_the_log(monkeypatch, show_
     monkeypatch.setattr(commands, "run_tool", run_tool)
     shown = MagicMock()
     commands._run_mkvtool(["mkvmerge"], shown, "Muxing", show_progress=show_progress)
-    assert shown.update_episode_progress.call_args_list == moves
+    assert shown.update_file_progress.call_args_list == moves
     assert [c.args[0] for c in shown.log.call_args_list] == ["The file is 100% fine", "Done."]
 
 
 @pytest.mark.parametrize("process", [
-    lambda ep, ui: commands.encode_audio(ep, Path("work"), constants.UBP_X700, ui),
-    lambda ep, ui: commands.extract_elementary_dts_audio(ep, Path("work"), ui)])
+    lambda file, ui: commands.encode_audio(file, Path("work"), constants.UBP_X700, ui),
+    lambda file, ui: commands.extract_elementary_dts_audio(file, Path("work"), ui)])
 def test_audio_moves_the_bar(monkeypatch, process):
     def run_tool(command, on_line, on_progress=None):
         if on_progress:
@@ -78,8 +78,8 @@ def test_audio_moves_the_bar(monkeypatch, process):
         return 0
     monkeypatch.setattr(commands, "run_tool", run_tool)
     shown = MagicMock()
-    process(SimpleNamespace(ep_num=1, aud_src=Path("audio.mka"), aud_track=0, duration_src=1000.0), shown)
-    assert shown.update_episode_progress.call_args_list == [call(0.0), call(50.0)]
+    process(SimpleNamespace(title="01 - Pilot", number=1, aud_src=Path("audio.mka"), aud_track=0, duration_src=1000.0), shown)
+    assert shown.update_file_progress.call_args_list == [call(0.0), call(50.0)]
 
 
 def test_exit_code_1_from_ffmpeg_is_a_failure(tools):
@@ -93,8 +93,8 @@ def test_encoding_moves_the_bar_and_clears_its_stats(monkeypatch):
     halfway = Progress(position_ms=500, fps=60.0)
     monkeypatch.setattr(commands, "run_tool", lambda command, on_line, on_progress: on_progress(halfway) or 0)
     commands._run_ffmpeg(["ffmpeg"], shown, "Encoding", duration_ms=1000)
-    assert shown.mock_calls == [call.update_episode_progress(0.0), call.update_encode_stats(halfway, 1000),
-                                call.update_episode_progress(50.0), call.update_encode_stats(None)]
+    assert shown.mock_calls == [call.update_file_progress(0.0), call.update_encode_stats(halfway, 1000),
+                                call.update_file_progress(50.0), call.update_encode_stats(None)]
 
 
 def test_stats_are_cleared_when_encoding_fails(monkeypatch):
@@ -140,27 +140,27 @@ def test_software_encoders_use_crf(tools, profile):
 
 @pytest.mark.parametrize("profile", [constants.UBP_X700, X265])
 def test_tonemapping_has_a_vulkan_device(tools, profile):
-    command = encode(tools, profile, episode={"hdr": True})
+    command = encode(tools, profile, file={"hdr": True})
     assert "libplacebo=" in option(command, "-vf")
     assert command.index("-init_hw_device") < command.index("-i")
 
 
 def test_hdr_metadata_is_removed_once_tonemapping_has_used_it(tools):
-    names = [f.split(":")[0] for f in option(encode(tools, episode={"hdr": True}), "-vf").split(",")]
+    names = [f.split(":")[0] for f in option(encode(tools, file={"hdr": True}), "-vf").split(",")]
     removals = [i for i, name in enumerate(names) if name == "sidedata=mode=delete"]
     assert len(removals) == len(commands.HDR_SIDE_DATA)
     assert min(removals) > names.index("libplacebo=tonemapping=auto")
 
 
 def test_keeping_hdr_does_not_tonemap(tools):
-    command = encode(tools, episode={"hdr": True}, keephdr=True)
+    command = encode(tools, file={"hdr": True}, keephdr=True)
     assert "-vf" not in command
     assert "-init_hw_device" not in command
     assert option(command, "-strict") == "unofficial"
 
 
 def test_filters_are_joined_in_order(tools):
-    command = encode(tools, episode={"interlaced": True, "hardsub_enc": Path("forced.ass")},
+    command = encode(tools, file={"interlaced": True, "hardsub_enc": Path("forced.ass")},
                      cropstring="1:2:3:4", scalestring="1920:-2")
     names = [f.split("=")[0] for f in option(command, "-vf").split(",")]
     assert names == ["yadif", "crop", "scale", "subtitles"]
@@ -173,25 +173,25 @@ def test_no_filters_by_default(tools):
 @pytest.mark.parametrize("hardsub_all, expected", [(True, "full.srt"), (False, "forced.ass")])
 def test_burns_in_the_right_subtitles(tools, hardsub_all, expected):
     subs = {"sub_enc": Path("full.srt"), "hardsub_enc": Path("forced.ass")}
-    assert f"{expected}:fontsdir=" in option(encode(tools, hardsub_all=hardsub_all, episode=subs), "-vf")
+    assert f"{expected}:fontsdir=" in option(encode(tools, hardsub_all=hardsub_all, file=subs), "-vf")
 
 
 def test_optional_settings(tools):
-    command = encode(tools, constants.BDP_S3700, episode={"framerate": "24000/1001"}, videotune="film", stop_time="01:00:00")
+    command = encode(tools, constants.BDP_S3700, file={"framerate": "24000/1001"}, videotune="film", stop_time="01:00:00")
     assert option(command, "-r") == "24000/1001"
     assert option(command, "-tune") == "film"
     assert option(command, "-t") == "01:00:00"
 
 
-@pytest.mark.parametrize("episode_ms, stop_time, expected", [
+@pytest.mark.parametrize("file_ms, stop_time, expected", [
     (7_200_000, None, 7_200_000),
     (7_200_000, "01:00:00", 3_600_000), # profiling only encodes the start
     (1_200_000, "01:00:00", 1_200_000),
 ])
-def test_progress_is_measured_against_what_we_encode(monkeypatch, tools, episode_ms, stop_time, expected):
+def test_progress_is_measured_against_what_we_encode(monkeypatch, tools, file_ms, stop_time, expected):
     seen = []
     monkeypatch.setattr(commands, "_run_ffmpeg", lambda command, ui, task, duration_ms: seen.append(duration_ms) or tools.run([str(c) for c in command]))
-    encode(tools, episode={"duration_src": episode_ms}, stop_time=stop_time)
+    encode(tools, file={"duration_src": file_ms}, stop_time=stop_time)
     assert seen == [expected]
 
 
@@ -238,12 +238,12 @@ def test_bitmap_subtitles_are_refused(tools):
 
 # --- mux_mkv ---------------------------------------------------------------
 
-def mux(tools, hardsub_global=False, **episode):
-    ep = SimpleNamespace(**dict(ep_num=1, ep_name="Pilot", vid_enc=Path("vid1.mkv"), aud_enc=Path("video.mkv"),
+def mux(tools, hardsub_global=False, **file):
+    file = SimpleNamespace(**dict(output_filename="01 - Pilot.mkv", vid_enc=Path("vid1.mkv"), aud_enc=Path("video.mkv"),
                                 sub_enc=Path("video.mkv"), hardsub_enc=None,
                                 get_vid_tracknum_absolute=lambda: 0, get_aud_tracknum_absolute=lambda: 1,
-                                get_sub_tracknum_absolute=lambda: 5) | episode)
-    return commands.mux_mkv(ep, Path("out"), MagicMock(), hardsub_global), tools.commands[-1]
+                                get_sub_tracknum_absolute=lambda: 5) | file)
+    return commands.mux_mkv(file, Path("out"), MagicMock(), hardsub_global), tools.commands[-1]
 
 
 def test_mux_sets_the_subtitle_language_on_the_chosen_track(tools):
@@ -253,22 +253,18 @@ def test_mux_sets_the_subtitle_language_on_the_chosen_track(tools):
     assert option(command, "--track-order") == "0:0,1:1,2:5"
 
 
-@pytest.mark.parametrize("hardsub_global, episode, expected", [
+@pytest.mark.parametrize("hardsub_global, file, expected", [
     (False, {}, True),
     (False, {"hardsub_enc": Path("forced.ass")}, True), # forced lines burned in, the rest stay soft
     (True, {}, False),
     (False, {"sub_enc": None}, False),
 ])
-def test_mux_includes_soft_subtitles(tools, hardsub_global, episode, expected):
-    _, command = mux(tools, hardsub_global, **episode)
+def test_mux_includes_soft_subtitles(tools, hardsub_global, file, expected):
+    _, command = mux(tools, hardsub_global, **file)
     assert ("--subtitle-tracks" in command) == expected
 
 
-@pytest.mark.parametrize("num, name, expected", [
-    (1, "Pilot", "01 - Pilot.mkv"),
-    (100, "Pilot", "100 - Pilot.mkv"),
-    (2, "Who: What/Where?", "02 - Who_ What_Where_.mkv"),
-])
-def test_output_filename(tools, num, name, expected):
-    out, _ = mux(tools, ep_num=num, ep_name=name)
-    assert out == Path("out") / expected
+def test_mux_writes_to_the_output_dir(tools):
+    out, command = mux(tools, output_filename="Some Movie.mkv")
+    assert out == Path("out/Some Movie.mkv")
+    assert option(command, "--output") == str(out)

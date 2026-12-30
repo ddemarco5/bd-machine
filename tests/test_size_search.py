@@ -18,7 +18,7 @@ class Disc:
         self.tried = []
         proj.total_duration = proj.total_duration or 120 * MINUTE
 
-        def encode_episodes(queue, crf):
+        def encode_files(queue, crf):
             self.tried.append(float(crf))
             queue.clear()
 
@@ -27,7 +27,7 @@ class Disc:
             proj.total_project_size = proj.TARGET_SIZE * (1 + off)
             return off
 
-        proj.encode_episodes = encode_episodes
+        proj.encode_files = encode_files
         proj.check_size_threshhold = check_size
         proj.project_state = proj.state.PROCESSING
         proj.save = lambda: None
@@ -164,7 +164,7 @@ PROFILED = {30.0: 3_813_884, 26.75: 5_713_022, 23.5: 8_674_860, 20.0: 15_348_654
 ])
 def test_first_guess(make_project, minutes, expected):
     proj = make_project()
-    proj.episodes[0].duration_src = minutes * MINUTE
+    proj.files[0].duration_src = minutes * MINUTE
     for crf, bitrate in PROFILED.items():
         proj.sources[0].add_data_point(crf, bitrate)
     assert proj.calc_target_crf() == expected
@@ -177,8 +177,8 @@ def test_first_guess(make_project, minutes, expected):
 ])
 def test_first_guess_weighs_sources_by_runtime(make_project, minutes, expected):
     proj = make_project({}, {"source": 2}) # 1 is unused
-    for ep, length in zip(proj.episodes, minutes):
-        ep.duration_src = length * MINUTE
+    for file, length in zip(proj.files, minutes):
+        file.duration_src = length * MINUTE
     for crf, bitrate in PROFILED.items():
         proj.sources[0].add_data_point(crf, bitrate)
         proj.sources[2].add_data_point(crf, bitrate * 2)

@@ -8,11 +8,11 @@ from errors import PipelineError
 from project_loader import build_project_from_yaml
 
 REQUIRED = {"work_dir": "work", "output_dir": "out", "fonts_dir": "fonts", "profile": "UBP_X700"}
-EPISODE = {"ep_num": 1, "vid_src": "video.mkv"}
+FILE = {"vid_src": "video.mkv", "name": "Pilot"}
 
 
-def load(project=(), episodes=(EPISODE,)):
-    config = {"project": REQUIRED | dict(project), "episodes": list(episodes)}
+def load(project=(), files=(FILE,)):
+    config = {"project": REQUIRED | dict(project), "files": list(files)}
     Path("show.yaml").write_text(yaml.dump(config), encoding="utf-8")
     return build_project_from_yaml("show.yaml")
 
@@ -22,7 +22,7 @@ def test_minimal_project():
     assert proj.name == "show"
     assert proj.profile is constants.UBP_X700
     assert proj.TARGET_SIZE == constants.BD_SIZE
-    assert [e.vid_src for e in proj.episodes] == [Path("video.mkv")]
+    assert [e.vid_src for e in proj.files] == [Path("video.mkv")]
 
 
 def test_optional_settings():
@@ -33,22 +33,22 @@ def test_optional_settings():
     assert (proj.cropstring, proj.scalestring, proj.videotune) == ("1:2:3:4", "1920:-2", "film")
 
 
-def test_episode_options():
-    [ep] = load(episodes=[
-        EPISODE | {"name": "Pilot", "source": 2, "aud_track": 1, "sub_track": 2, "hardsub_track": 0}]).episodes
-    assert (ep.ep_name, ep.source, ep.aud_track, ep.sub_track, ep.hardsub_track) == ("Pilot", 1, 1, 2, 0)
+def test_file_options():
+    [file] = load(files=[
+        FILE | {"source": 2, "aud_track": 1, "sub_track": 2, "hardsub_track": 0}]).files
+    assert (file.name, file.source, file.aud_track, file.sub_track, file.hardsub_track) == ("Pilot", 1, 1, 2, 0)
 
 
 def test_sources_are_counted_from_1_and_optional():
-    proj = load(episodes=[EPISODE, EPISODE | {"ep_num": 2, "source": 3}, EPISODE | {"ep_num": 3, "source": 1}])
-    assert [ep.source for ep in proj.episodes] == [0, 2, 0]
+    proj = load(files=[FILE | {"ep_num": 1}, FILE | {"ep_num": 2, "source": 3}, FILE | {"ep_num": 3, "source": 1}])
+    assert [file.source for file in proj.files] == [0, 2, 0]
     assert len(proj.sources) == 3
 
 
 def test_options_can_be_left_empty():
-    proj = load({"cropstring": None}, [EPISODE | {"aud_src": None, "hardsub_src": None, "hardsub_track": None}])
+    proj = load({"cropstring": None}, [FILE | {"ep_num": None, "aud_src": None, "hardsub_src": None, "hardsub_track": None}])
     assert proj.cropstring is None
-    assert (proj.episodes[0].hardsub_src, proj.episodes[0].hardsub_track) == (None, None)
+    assert (proj.files[0].hardsub_src, proj.files[0].hardsub_track) == (None, None)
 
 
 @pytest.mark.parametrize("config, message", [
@@ -56,18 +56,22 @@ def test_options_can_be_left_empty():
     ({"project": {"profile": None}}, r"missing required keys: \['profile'\]"),
     ({"project": {"profile": "NOPE"}}, "Unknown profile 'NOPE'"),
     ({"project": {"target_size": "NOPE"}}, "Unknown target_size 'NOPE'"),
-    ({"episodes": [EPISODE | {"audtrack": 1}]}, r"unknown keys: \['audtrack'\]"),
-    ({"episodes": [{"ep_num": 1}]}, r"episode entry 1 is missing required keys: \['vid_src'\]"),
-    ({"episodes": [EPISODE | {"source": "dvd"}]}, "source has to be a whole number"),
-    ({"episodes": [EPISODE | {"source": 0}]}, "source is counted from 1"),
-    ({"episodes": ["video.mkv"]}, "episode entry 1 must be a list of 'key: value' options"),
-    ({"episodes": [EPISODE | {"self": 1}]}, r"unknown keys: \['self'\]"),
-    ({"episodes": [EPISODE, EPISODE]}, "episode entry 2 has the same ep_num as an earlier one: 1"),
-    ({"episodes": [EPISODE | {"ep_num": "1"}]}, "ep_num has to be a whole number"),
-    ({"episodes": [EPISODE | {"ep_num": 1.5}]}, "ep_num has to be a whole number"),
-    ({"episodes": [EPISODE | {"aud_track": -1}]}, "aud_track has to be a whole number"),
-    ({"episodes": [EPISODE | {"sub_track": True}]}, "sub_track has to be a whole number"),
-    ({"episodes": [EPISODE | {"vid_src": 24}]}, "vid_src has to be text"),
+    ({"files": [FILE | {"audtrack": 1}]}, r"unknown keys: \['audtrack'\]"),
+    ({"files": [{"ep_num": 1}]}, r"file entry 1 is missing required keys: \['vid_src', 'name'\]"),
+    ({"files": [FILE | {"name": " "}]}, "name can't be empty"),
+    ({"files": [FILE | {"name": 1917}]}, "name has to be text, put quotes around it"),
+    ({"files": []}, "'files' must be a list with at least one file"),
+    ({"files": [FILE | {"source": "dvd"}]}, "source has to be a whole number"),
+    ({"files": [FILE | {"source": 0}]}, "source is counted from 1"),
+    ({"files": ["video.mkv"]}, "file entry 1 must be a list of 'key: value' options"),
+    ({"files": [FILE | {"self": 1}]}, r"unknown keys: \['self'\]"),
+    ({"files": [FILE, FILE | {"name": "PILOT"}]}, "file entry 2 has the same ep_num or output filename as entry 1"),
+    ({"files": [FILE | {"ep_num": 1}, FILE | {"ep_num": 1, "name": "Other"}]}, "same ep_num or output filename as entry 1: '01 - Other' and '01 - Pilot'"),
+    ({"files": [FILE | {"ep_num": "1"}]}, "ep_num has to be a whole number"),
+    ({"files": [FILE | {"ep_num": 1.5}]}, "ep_num has to be a whole number"),
+    ({"files": [FILE | {"aud_track": -1}]}, "aud_track has to be a whole number"),
+    ({"files": [FILE | {"sub_track": True}]}, "sub_track has to be a whole number"),
+    ({"files": [FILE | {"vid_src": 24}]}, "vid_src has to be text"),
     ({"project": {"hdr": "false"}}, "hdr has to be true or false"),
     ({"project": {"cropstring": 414864020}}, "cropstring has to be text"), # an unquoted 1920:40:0:20
     ({"project": {"target_size": 25_000_000_000}}, "Unknown target_size 25000000000, expected one of: BD_SIZE, BD_DL_SIZE"),
@@ -79,9 +83,28 @@ def test_mistakes_are_explained(config, message):
         load(**config)
 
 
+def test_movies_do_not_need_a_number():
+    proj = load(files=[FILE | {"name": "Alien"}, FILE | {"name": "Aliens"}, FILE | {"name": "Extra", "ep_num": 7}])
+    assert [file.output_filename for file in proj.files] == ["Alien.mkv", "Aliens.mkv", "07 - Extra.mkv"]
+    assert [file.number for file in proj.files] == [1, 2, 3]
+
+
+def test_files_are_not_added_again_when_resuming():
+    files = [FILE | {"name": "Alien"}, FILE | {"name": "Extra", "ep_num": 7}]
+    load(files=files).save()
+    assert [file.number for file in load(files=files).files] == [1, 2]
+
+
+@pytest.mark.parametrize("section, message", [("episodes", "now called 'files'"), ("sources", r"unknown keys: \['sources'\]")])
+def test_old_sections_are_explained(section, message):
+    Path("old.yaml").write_text(yaml.dump({"project": REQUIRED, section: [FILE]}), encoding="utf-8")
+    with pytest.raises(PipelineError, match=message):
+        build_project_from_yaml("old.yaml")
+
+
 def test_example_is_valid():
     example = Path(__file__).parent.parent / "example.yaml"
-    assert len(build_project_from_yaml(example).episodes) == 2
+    assert len(build_project_from_yaml(example).files) == 2
 
 
 @pytest.mark.parametrize("change", [{"video_max_bitrate": None}, {"audio_codec": ...}])

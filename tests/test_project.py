@@ -11,25 +11,25 @@ from project import Project
 
 
 def scanned(proj):
-    proj.scan_episodes()
-    return proj.episodes[0]
+    proj.scan_files()
+    return proj.files[0]
 
 
 # --- scanning --------------------------------------------------------------
 
 def test_streams_default_to_the_video_file(make_project, media):
-    ep = scanned(make_project())
-    assert ep.aud_src == ep.sub_src == ep.vid_src
+    file = scanned(make_project())
+    assert file.aud_src == file.sub_src == file.vid_src
     assert media.parsed == ["video.mkv"]
-    assert ep.hardsub_src is None
+    assert file.hardsub_src is None
 
 
 def test_separate_files_are_each_scanned(make_project, media):
     media["audio.mka"] = media_info()
     media["subs.srt"] = media_info()
-    ep = scanned(make_project({"aud_src": "audio.mka", "sub_src": "subs.srt"}))
-    assert ep.audio_info is media["audio.mka"]
-    assert ep.sub_info is media["subs.srt"]
+    file = scanned(make_project({"aud_src": "audio.mka", "sub_src": "subs.srt"}))
+    assert file.audio_info is media["audio.mka"]
+    assert file.sub_info is media["subs.srt"]
 
 
 @pytest.mark.parametrize("options, track", [
@@ -40,13 +40,13 @@ def test_separate_files_are_each_scanned(make_project, media):
 ])
 def test_either_hardsub_option_enables_it(make_project, media, options, track):
     media["video.mkv"] = media_info(text_tracks=[text()] * 3)
-    ep = scanned(make_project(options))
-    assert ep.hardsub_src == ep.vid_src
-    assert ep.hardsub_info is ep.media_info
-    assert ep.hardsub_track == track
+    file = scanned(make_project(options))
+    assert file.hardsub_src == file.vid_src
+    assert file.hardsub_info is file.media_info
+    assert file.hardsub_track == track
 
 
-@pytest.mark.parametrize("episode, settings, problem", [
+@pytest.mark.parametrize("file, settings, problem", [
     ({"aud_track": 1}, {}, "aud_track is 1, but video.mkv has 1 audio"),
     ({"sub_track": 2}, {}, "sub_track is 2, but video.mkv has 2 subtitle"),
     ({"sub_track": 2}, {"hardsub_all": True}, "sub_track is 2, but video.mkv has 2 subtitle"),
@@ -54,17 +54,17 @@ def test_either_hardsub_option_enables_it(make_project, media, options, track):
     ({"hardsub_track": 2}, {"hardsub_all": True}, None), # not used
     ({"hardsub_src": "forced.srt", "hardsub_track": 2}, {}, None), # there's only one to use
     ({"sub_src": "forced.srt", "sub_track": 2}, {"hardsub_all": True}, None),
-    ({"sub_src": "none.mkv", "sub_track": 2}, {}, None), # an episode doesn't need subtitles
+    ({"sub_src": "none.mkv", "sub_track": 2}, {}, None), # a file doesn't need subtitles
 ])
-def test_track_numbers_are_checked(make_project, media, episode, settings, problem):
+def test_track_numbers_are_checked(make_project, media, file, settings, problem):
     media["video.mkv"] = media_info(text_tracks=[text(), text()])
     media["forced.srt"] = media_info(text_tracks=[text()])
-    proj = make_project(episode, **settings)
+    proj = make_project(file, **settings)
     if problem is None:
-        proj.scan_episodes()
+        proj.scan_files()
     else:
-        with pytest.raises(PipelineError, match=f"episode 1: {problem}"):
-            proj.scan_episodes()
+        with pytest.raises(PipelineError, match=f"01 - Pilot: {problem}"):
+            proj.scan_files()
 
 
 @pytest.mark.parametrize("streamorder, expected", [("2", 2), ("0-2", 2), (None, 0)]) # .mkv, .ts and .srt
@@ -77,8 +77,8 @@ def test_track_ids_are_positions_in_the_file(make_project, media, streamorder, e
 
 def test_video_flags(make_project, media):
     media["video.mkv"] = media_info(hdr_format="Dolby Vision", scan_type="Interlaced", framerate_num="24000", framerate_den="1001")
-    ep = scanned(make_project())
-    assert ep.hdr and ep.interlaced and ep.framerate == "24000/1001"
+    file = scanned(make_project())
+    assert file.hdr and file.interlaced and file.framerate == "24000/1001"
 
 
 def dolby_vision(profile):
@@ -91,7 +91,7 @@ def test_dolby_vision_without_hdr10_cannot_stay_hdr(make_project, media):
     media["c.mkv"] = dolby_vision("dvh1.05")
     proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"}, hdr=True)
     with pytest.raises(PipelineError, match="profile 5") as error:
-        proj.scan_episodes()
+        proj.scan_files()
     assert "a.mkv" in str(error.value) and "c.mkv" in str(error.value)
     assert "b.mkv" not in str(error.value)
 
@@ -118,50 +118,50 @@ def test_audio_handling(make_project, media, tools, track, encode_aud, expected,
     source = aud_src or "video.mkv"
     media[source] = media_info(audio_tracks=[audio(), track])
     proj = make_project({"aud_src": aud_src, "aud_track": 1}, encode_aud=encode_aud)
-    proj.scan_episodes()
+    proj.scan_files()
     proj.process_audio()
 
-    ep = proj.episodes[0]
+    file = proj.files[0]
     if expected is None:
         assert tools.commands == []
-        assert (ep.aud_enc, ep.aud_track) == (Path(source), 1)
+        assert (file.aud_enc, file.aud_track) == (Path(source), 1)
     else:
         command = tools.named("ffmpeg")[0]
         assert command[command.index("-c:a") + 1] == expected
-        assert ep.aud_enc.parent == Path("work") and ep.aud_track == 0
+        assert file.aud_enc.parent == Path("work") and file.aud_track == 0
 
 
 # --- subtitles -------------------------------------------------------------
 
 def extracted(proj):
-    proj.scan_episodes()
+    proj.scan_files()
     proj.extract_subs_and_fonts()
-    return proj.episodes[0]
+    return proj.files[0]
 
 
 @pytest.mark.parametrize("hardsub_all", [False, True])
-def test_episode_without_subtitles(make_project, hardsub_all):
+def test_file_without_subtitles(make_project, hardsub_all):
     assert extracted(make_project(hardsub_all=hardsub_all)).sub_enc is None
 
 
 def test_srt_tracks_are_muxed_straight_from_the_source(make_project, media, tools):
     media["video.mkv"] = media_info(text_tracks=[text(), text()])
-    ep = extracted(make_project({"sub_track": 1}))
-    assert (ep.sub_enc, ep.sub_track) == (Path("video.mkv"), 1)
+    file = extracted(make_project({"sub_track": 1}))
+    assert (file.sub_enc, file.sub_track) == (Path("video.mkv"), 1)
     assert tools.commands == []
 
 
 def test_other_formats_are_converted_to_srt(make_project, media):
     media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")])
-    ep = extracted(make_project({"sub_track": 1}))
-    assert (ep.sub_enc, ep.sub_track) == (Path("work/sub1.srt"), 0)
+    file = extracted(make_project({"sub_track": 1}))
+    assert (file.sub_enc, file.sub_track) == (Path("work/sub1.srt"), 0)
 
 
-def test_per_episode_hardsub_keeps_the_soft_track(make_project, media):
+def test_per_file_hardsub_keeps_the_soft_track(make_project, media):
     media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")])
-    ep = extracted(make_project({"hardsub_track": 1}))
-    assert ep.hardsub_enc == Path("work/hsub1.ass")
-    assert ep.sub_enc == Path("video.mkv")
+    file = extracted(make_project({"hardsub_track": 1}))
+    assert file.hardsub_enc == Path("work/hsub1.ass")
+    assert file.sub_enc == Path("video.mkv")
 
 
 def test_fonts_come_from_the_file_being_burned_in(make_project, media, tools):
@@ -178,7 +178,7 @@ def test_fonts_come_from_the_file_being_burned_in(make_project, media, tools):
 def test_profiling_runs_the_same_encode_as_the_real_thing(make_project, media, tools):
     media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")], hdr_format="Dolby Vision")
     proj = make_project({"hardsub_track": 1}, cropstring="1:2:3:4", scalestring="1920:-2", videotune="uhq")
-    ep = extracted(proj)
+    file = extracted(proj)
     run = tools.run
     def run_and_write(command):
         Path(command[-1]).touch() # profiling deletes each file afterwards
@@ -190,7 +190,7 @@ def test_profiling_runs_the_same_encode_as_the_real_thing(make_project, media, t
     profiled = list(tools.commands)
     tools.commands.clear()
     for crf in proj.sources[0].crf_data:
-        proj.encode_vid(ep, crf, force=True)
+        proj.encode_vid(file, crf, force=True)
 
     assert len(profiled) == 4
     assert [c.args for c in proj.ui.update_task.call_args_list if c.args[0] == "Profile"] == [
@@ -201,38 +201,38 @@ def test_profiling_runs_the_same_encode_as_the_real_thing(make_project, media, t
         assert profile_command[:-1] == real_command[:-1]
 
 
-def test_resuming_with_an_already_finished_episode(make_project, tools):
-    """Stopping between finishing an episode and unqueueing it used to loop forever."""
+def test_resuming_with_an_already_finished_file(make_project, tools):
+    """Stopping between finishing a file and unqueueing it used to loop forever."""
     proj = make_project()
-    ep = proj.episodes[0]
-    ep.vid_enc = ep.final = Path("done.mkv")
+    file = proj.files[0]
+    file.vid_enc = file.final = Path("done.mkv")
     turns = iter(range(10))
     proj.ui.update_status.side_effect = lambda *_: next(turns)
-    queue = [ep]
-    proj.encode_episodes(queue, 20)
+    queue = [file]
+    proj.encode_files(queue, 20)
     assert queue == [] and tools.commands == []
 
 
 def test_profiling_counts_the_points_of_every_source(make_project, media, tools):
     proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "a2.mkv"}, {"vid_src": "b.mkv", "source": 2}) # 1 is unused
-    proj.scan_episodes()
+    proj.scan_files()
     proj.sources[0].add_data_point(30.0, 1000) # from a run that was stopped
     run = tools.run
     tools.run = lambda command: Path(command[-1]).touch() or run(command)
     proj.profile_crf_curve(20, 30)
     assert [c.args[1:] for c in proj.ui.update_task.call_args_list] == [(point, 8) for point in range(2, 9)]
-    # Only the first episode of each source is used, and the results are saved with the project
+    # Only the first file of each source is used, and the results are saved with the project
     assert [Path(c[c.index("-i") + 1]).name for c in tools.named("ffmpeg")] == ["a.mkv"] * 3 + ["b.mkv"] * 4
     assert [len(model.crf_data) for model in Project.load_or_build("test").sources] == [4, 0, 4]
 
 
 def test_ui_is_told_how_much_of_the_pass_is_left(make_project, monkeypatch):
     proj = make_project({"vid_src": "a.mkv"}, {"vid_src": "b.mkv"}, {"vid_src": "c.mkv"})
-    monkeypatch.setattr(Project, "finalize_episode", lambda self, ep: None)
-    for ep, duration in zip(proj.episodes, (10, 20, 40)):
-        ep.duration_src = duration
-    proj.episodes[2].vid_enc = Path("work/vid3.mkv") # from a run that was stopped
-    proj.encode_episodes(proj.episodes.copy(), 20)
+    monkeypatch.setattr(Project, "finalize_file", lambda self, file: None)
+    for file, duration in zip(proj.files, (10, 20, 40)):
+        file.duration_src = duration
+    proj.files[2].vid_enc = Path("work/vid3.mkv") # from a run that was stopped
+    proj.encode_files(proj.files.copy(), 20)
     assert [call.args for call in proj.ui.update_overall_progress.call_args_list] == [(0, 3, 20), (1, 3, 0), (2, 3, 0)]
 
 
@@ -256,7 +256,7 @@ def test_save_and_load(make_project):
     proj.save()
     loaded = Project.load_or_build("test")
     assert loaded.project_state is Project.state.PROCESSING
-    assert loaded.episodes[0].ep_name == "Saved"
+    assert loaded.files[0].name == "Saved"
     assert loaded.profile == proj.profile
 
 
@@ -288,5 +288,31 @@ def test_fonts_dir_cannot_be_the_work_dir(make_project):
         make_project().set_fonts_dir("work")
 
 
-def test_unnamed_episode_gets_a_name(make_project):
-    assert make_project({"name": None}).episodes[0].ep_name == "Episode 1"
+@pytest.mark.parametrize("num, name, expected", [
+    (1, "Pilot", "01 - Pilot.mkv"),
+    (100, "Pilot", "100 - Pilot.mkv"),
+    (2, "Who: What/Where?", "02 - Who_ What_Where_.mkv"),
+    (None, "Who: What/Where?", "Who_ What_Where_.mkv"),
+])
+def test_output_filename(make_project, num, name, expected):
+    assert make_project({"ep_num": num, "name": name}).files[0].output_filename == expected
+
+
+def test_two_movies(make_project, media, tools):
+    """Neither has a number of its own to keep them apart."""
+    media["b.mkv"] = media_info(audio_tracks=[audio("FLAC")], text_tracks=[text("ASS", "S_TEXT/ASS")])
+    media["a.mkv"] = media["b.mkv"]
+    media["aud1.mkv"] = media["aud2.mkv"] = media_info(audio_tracks=[audio("AAC")])
+    media["sub1.srt"] = media["sub2.srt"] = media_info(text_tracks=[text()])
+    for info in media.values():
+        for track in info.audio_tracks + info.text_tracks:
+            track.streamorder = None
+    proj = make_project({"vid_src": "a.mkv", "name": "Alien", "ep_num": None}, {"vid_src": "b.mkv", "name": "Aliens", "ep_num": None})
+    proj.scan_files()
+    proj.process_audio()
+    proj.extract_subs_and_fonts()
+    proj.encode_files(proj.files.copy(), 20)
+    written = [Path(c[-1]).name for c in tools.named("ffmpeg")]
+    assert written == ["aud1.mkv", "aud2.mkv", "sub1.srt", "sub2.srt", "vid1.mkv", "vid2.mkv"]
+    assert [file.final for file in proj.files] == [Path("out/Alien.mkv"), Path("out/Aliens.mkv")]
+    assert [c.args for c in proj.ui.update_task.call_args_list if c.args[0] == "File"] == [("File", 1, 2), ("File", 2, 2)]

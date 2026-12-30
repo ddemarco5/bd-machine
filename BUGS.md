@@ -12,15 +12,16 @@ ideas that haven't been agreed on.
 
 Once `<name>.pkl` exists, project options in the YAML are applied on every run, but:
 
-- Edits to an existing episode are ignored.
+- Edits to an existing file are ignored. Files are matched by `ep_num` or output filename, so
+  renaming one without an `ep_num` counts as adding a new one.
 - Removing a project option keeps its old value instead of going back to the default.
-- Adding an episode after the scan crashes with `AttributeError: 'NoneType' object has no
+- Adding a file after the scan crashes with `AttributeError: 'NoneType' object has no
   attribute 'audio_tracks'`.
 - Results from earlier passes are kept. Raising `target_size` after a pass that hit the old
   target marks the project as done without encoding anything.
 
 **Where:** `build_project_from_yaml` in `project_loader.py`, `Project.load_or_build` and
-`Project.add_episode` in `project.py`
+`Project.add_file` in `project.py`
 
 **Workaround:** delete `<name>.pkl` after changing the config.
 
@@ -29,7 +30,7 @@ listing what's different.
 
 ### 2. Projects that share a `work_dir` overwrite each other's files
 
-Intermediate files are named by episode number only (`vid1.mkv`, `aud1.mkv`, `sub1.srt`). If
+Intermediate files are named by position in the project only (`vid1.mkv`, `aud1.mkv`, `sub1.srt`). If
 a project is stopped and another one uses the same `work_dir`, resuming the first can mux the
 other's video. `./profile`, used for the test encodes, is shared by everything run from the
 same directory.
@@ -50,7 +51,7 @@ encodes.
 
 White text is drawn at the top of the PQ range, which is about 10,000 nits (measured a 10-bit
 luma of 939, where 940 is the maximum). Affects `hdr: true` with either `hardsub: true` or the
-`hardsub_*` episode options, when the source is HDR. `example.yaml` uses this combination.
+`hardsub_*` file options, when the source is HDR. `example.yaml` uses this combination.
 
 **Where:** the `subtitles` filter in `encode_video`, `commands.py`
 

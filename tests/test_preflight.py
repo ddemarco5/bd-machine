@@ -42,10 +42,21 @@ def test_missing_ffmpeg(machine, make_project):
 
 def test_resuming_needs_the_extracted_file_not_its_source(machine, make_project):
     proj = make_project({"aud_src": "gone.mka"})
-    proj.episodes[0].aud_enc = Path("work/aud1.dts")
+    proj.files[0].aud_enc = Path("work/aud1.dts")
     with pytest.raises(PipelineError, match="aud1.dts doesn't exist"):
         preflight.run_preflight(proj)
     Path("work/aud1.dts").touch()
+    preflight.run_preflight(proj)
+
+
+def test_sources_are_never_replaced(machine, make_project):
+    movies = [{"vid_src": "out/Alien.mkv", "name": "Aliens", "ep_num": None}, {"name": "Alien", "ep_num": None}]
+    proj = make_project(*movies)
+    Path("out/Alien.mkv").touch()
+    with pytest.raises(PipelineError, match="Alien: the output would replace the source"):
+        preflight.run_preflight(proj)
+    proj.files[1].name = "Alien 1979"
+    Path("out/Alien 1979.mkv").touch() # from an earlier pass
     preflight.run_preflight(proj)
 
 

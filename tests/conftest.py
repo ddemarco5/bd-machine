@@ -9,7 +9,7 @@ import pytest
 
 import commands
 import project as project_module
-from episode import Episode
+from media_file import MediaFile
 from project import Project
 
 
@@ -60,7 +60,7 @@ class FakeMedia(dict):
 def in_tmp_dir(tmp_path, monkeypatch):
     """Projects save themselves to the current directory, so keep that out of the repo."""
     monkeypatch.chdir(tmp_path)
-    # scan_episodes waits for the user to confirm
+    # scan_files waits for the user to confirm
     monkeypatch.setattr("builtins.input", lambda *_: "")
 
 
@@ -80,8 +80,8 @@ def media(monkeypatch):
 
 @pytest.fixture
 def make_project(tools, media):
-    """Build a Project with one Episode per dict of Episode arguments."""
-    def make(*episodes, **settings):
+    """Build a Project with one MediaFile per dict of MediaFile arguments."""
+    def make(*files, **settings):
         proj = Project("test", ui_manager=MagicMock())
         proj.set_work_dir("work")
         proj.set_output_dir("out")
@@ -89,7 +89,7 @@ def make_project(tools, media):
         for name, value in settings.items():
             assert hasattr(proj, name), name
             setattr(proj, name, value)
-        for i, kwargs in enumerate(episodes or [{}], start=1):
-            proj.add_episode(Episode(**{"ep_num": i, "vid_src": "video.mkv", "name": "Pilot"} | kwargs))
+        for i, kwargs in enumerate(files or [{}], start=1):
+            proj.add_file(MediaFile(**{"ep_num": i, "vid_src": "video.mkv", "name": "Pilot"} | kwargs))
         return proj
     return make

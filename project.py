@@ -13,8 +13,8 @@ from enum import Enum
 
 import constants
 from commands import *
-from episode import Episode
 from errors import PipelineError
+from media_file import MediaFile
 from models import Model,ModelType
 
 
@@ -36,10 +36,10 @@ class Project:
         self.outputdir = None
         
         # One Model per video source, fitted to its CRF -> bitrate curve by
-        # profile_crf_curve. Episode.source is an index into this
+        # profile_crf_curve. MediaFile.source is an index into this
         self.sources = []
 
-        self.episodes = []
+        self.files = []
         self.total_duration = 0
         self.total_audio_size = 0
         self.total_project_size = 0
@@ -61,7 +61,7 @@ class Project:
         # Project state variables
         self.current_crf = None
         self.last_attempted_crf = None
-        self.eps_to_process = None
+        self.files_to_process = None
         self.last_percent_off = None
         self.num_iterations = 0
         self.passes_this_run = 0 # counts towards constants.MAX_PASSES
@@ -140,8 +140,8 @@ class Project:
     # The money, we'll bisect our crf taking into account the percentage from various sources  
     def calc_target_crf(self):
         runtimes = [0] * len(self.sources) # in ms
-        for e in self.episodes:
-            runtimes[e.source] += e.duration_src
+        for file in self.files:
+            runtimes[file.source] += file.duration_src
 
         def video_sizes(crf):
             """Estimated bytes of video from each source."""
@@ -223,32 +223,31 @@ class Project:
     def _rate_str(self, crf):
         return f"{crf/1e6:.2f} Mbps" if self.two_pass else f"CRF {crf:.2f}"
 
-    def add_episode(self, episode: Episode):
-        """Register an already-built Episode with this project.
+    def add_file(self, file: MediaFile):
+        """Register an already-built MediaFile with this project.
 
-        Callers (e.g. project_loader) construct the Episode directly so we
-        don't have to mirror Episode.__init__'s signature here. This method
-        only handles project-level concerns: dedup, making room for its source,
+        Callers (e.g. project_loader) construct the MediaFile directly so we
+        don't have to mirror MediaFile.__init__'s signature here. This method
+        only handles project-level concerns: dedup, numbering, making room for its source,
         and applying project-wide encode-passthrough flags.
         """
-        # TODO: make sure we don't add episodes if they already,
-        # right now just do a simple number check
-        for e in self.episodes:
-            if e.ep_num == episode.ep_num:
-                print("An episode of this number has already been added, skipping")
-                return
+        # A saved project already has its files
+        if any(file.clashes_with(other) for other in self.files):
+            print(f"{file.title} has already been added, skipping")
+            return
+        file.number = len(self.files) + 1
 
-        while len(self.sources) <= episode.source:
+        while len(self.sources) <= file.source:
             self.sources.append(Model(ModelType.EXPONENTIAL))
 
         # If we don't have to burn in the subs we can save the passed src as the final data to be muxxed.
         # Audio isn't handled here as process_audio has to check its codec first.
         if not self.hardsub_all:
-            episode.sub_enc = episode.sub_src
+            file.sub_enc = file.sub_src
 
-        self.episodes.append(episode)
-        print(f"Added episode {episode.ep_num} - {episode.ep_name}: {episode.vid_src}")
-        print(f"From source: {episode.source + 1}")
+        self.files.append(file)
+        print(f"Added {file.title}: {file.vid_src}")
+        print(f"From source: {file.source + 1}")
         
     def _record_size_history(self, percent_off):
         """Append a size-error data point and mirror it to the UI's History bar.
@@ -259,15 +258,15 @@ class Project:
             self.ui.append_history(percent_off)
 
     @staticmethod
-    def _resolve_stream(e: Episode, label, src, info):
-        """Work out which file one of an episode's streams comes from.
+    def _resolve_stream(file: MediaFile, label, src, info):
+        """Work out which file one of a file's streams comes from.
 
         Returns (src, MediaInfo), falling back to the video file when the stream
         doesn't have a file of its own.
         """
-        if not src or src == e.vid_src:
+        if not src or src == file.vid_src:
             print(f"{label.capitalize()} source is the same as video")
-            return e.vid_src, e.media_info
+            return file.vid_src, file.media_info
         if not info:
             print(f"Parsing separate {label} source {src}")
             info = MediaInfo.parse(src)
@@ -277,57 +276,57 @@ class Project:
         """Raise a PipelineError listing every track option that asks for a track its
         file doesn't have."""
         problems = []
-        for e in self.episodes:
-            wanted = [("aud_track", e.aud_track, e.audio_info.audio_tracks, "audio", e.aud_src)]
+        for file in self.files:
+            wanted = [("aud_track", file.aud_track, file.audio_info.audio_tracks, "audio", file.aud_src)]
             # Having no subtitles at all is fine. Burning in an .srt uses the whole file,
             # so the track number doesn't matter there
-            if e.sub_info.text_tracks and not (self.hardsub_all and e.sub_src.suffix.lower() == ".srt"):
-                wanted.append(("sub_track", e.sub_track, e.sub_info.text_tracks, "subtitle", e.sub_src))
-            if e.hardsub_src and not self.hardsub_all and e.hardsub_src.suffix.lower() != ".srt":
-                wanted.append(("hardsub_track", e.hardsub_track, e.hardsub_info.text_tracks, "subtitle", e.hardsub_src))
-            problems += [f"episode {e.ep_num}: {option} is {track}, but {src} has {len(tracks)} {kind} track(s)"
+            if file.sub_info.text_tracks and not (self.hardsub_all and file.sub_src.suffix.lower() == ".srt"):
+                wanted.append(("sub_track", file.sub_track, file.sub_info.text_tracks, "subtitle", file.sub_src))
+            if file.hardsub_src and not self.hardsub_all and file.hardsub_src.suffix.lower() != ".srt":
+                wanted.append(("hardsub_track", file.hardsub_track, file.hardsub_info.text_tracks, "subtitle", file.hardsub_src))
+            problems += [f"{file.title}: {option} is {track}, but {src} has {len(tracks)} {kind} track(s)"
                          for option, track, tracks, kind, src in wanted if track >= len(tracks)]
         if problems:
             raise PipelineError("\n".join(["Some tracks don't exist (they're counted from 0):",
                                            *(f"  - {p}" for p in problems)]))
 
-    def scan_episodes(self):
+    def scan_files(self):
         #self.total_duration = 0
-        # Loop through the eps and gather MediaInfo
-        for e in self.episodes:
-            if e.scanned and e.media_info:
+        # Loop through the files and gather MediaInfo
+        for file in self.files:
+            if file.scanned and file.media_info:
                 print("Media Info already scanned")
                 continue
             print("Unscanned file detected")
-            print(f"Parsing vid source {e.vid_src}")
-            e.media_info = MediaInfo.parse(e.vid_src)
-            # print(e.media_info.to_json())
-            e.aud_src, e.audio_info = self._resolve_stream(e, "audio", e.aud_src, e.audio_info)
-            e.sub_src, e.sub_info = self._resolve_stream(e, "sub", e.sub_src, e.sub_info)
+            print(f"Parsing vid source {file.vid_src}")
+            file.media_info = MediaInfo.parse(file.vid_src)
+            # print(file.media_info.to_json())
+            file.aud_src, file.audio_info = self._resolve_stream(file, "audio", file.aud_src, file.audio_info)
+            file.sub_src, file.sub_info = self._resolve_stream(file, "sub", file.sub_src, file.sub_info)
             # Either hardsub option on its own is enough to ask for a hardsub
-            if e.hardsub_src or e.hardsub_track is not None:
-                e.hardsub_src, e.hardsub_info = self._resolve_stream(e, "hardsub", e.hardsub_src, e.hardsub_info)
-                if e.hardsub_track is None:
-                    e.hardsub_track = 0
+            if file.hardsub_src or file.hardsub_track is not None:
+                file.hardsub_src, file.hardsub_info = self._resolve_stream(file, "hardsub", file.hardsub_src, file.hardsub_info)
+                if file.hardsub_track is None:
+                    file.hardsub_track = 0
 
-            if e.media_info:
-                e.duration_src = float(e.media_info.video_tracks[0].duration)
-                #self.total_duration += e.duration_src
-                e.scanned = True
-                print(f"Scanned file of duration: {e.duration_src}ms")
-                #print(e.media_info.to_data())
+            if file.media_info:
+                file.duration_src = float(file.media_info.video_tracks[0].duration)
+                #self.total_duration += file.duration_src
+                file.scanned = True
+                print(f"Scanned file of duration: {file.duration_src}ms")
+                #print(file.media_info.to_data())
                 
             # Mark up extra flags, like interlacing and framerate
-            video_info = e.media_info.video_tracks[0]
+            video_info = file.media_info.video_tracks[0]
             if video_info.hdr_format is not None:
                 print("Detected an HDR file")
-                e.hdr = True
+                file.hdr = True
             if video_info.scan_type and (video_info.scan_type == "Interlaced"):
                 print("This video source is interlaced, adding tag")
-                e.interlaced = True
+                file.interlaced = True
             if video_info.framerate_num and video_info.framerate_den:
                 print("Detected frame rate attribute, setting")
-                e.framerate = video_info.framerate_num + "/" + video_info.framerate_den
+                file.framerate = video_info.framerate_num + "/" + video_info.framerate_den
                 
                 
         print("Scanned all files")
@@ -335,8 +334,8 @@ class Project:
 
         if self.hdr:
             # Dolby Vision profile 5 has its own colors and no HDR10 picture to fall back on
-            profile_5 = [str(e.vid_src) for e in self.episodes
-                         if re.match(r"dv\w+\.05", e.media_info.video_tracks[0].hdr_format_profile or "")]
+            profile_5 = [str(file.vid_src) for file in self.files
+                         if re.match(r"dv\w+\.05", file.media_info.video_tracks[0].hdr_format_profile or "")]
             if profile_5:
                 # TODO: convert these to HDR10 instead of refusing them
                 raise PipelineError(
@@ -346,8 +345,8 @@ class Project:
         
         # Go through and accumulate the duration
         self.total_duration = 0
-        for e in self.episodes:
-            self.total_duration += e.duration_src
+        for file in self.files:
+            self.total_duration += file.duration_src
             
         print(f"Calculated total duration of {self.total_duration/1000} seconds")
         print(f"or {self.total_duration/1000 / 60 / 60:.3f} hours")
@@ -369,21 +368,21 @@ class Project:
         self.ui.ask("press enter to confirm...")
 
     def extract_subs_and_fonts(self):
-        for e in self.episodes:
-            if e.subs_extracted:
-                print(f"Episode {e.ep_num}'s subs and fonts have already been extracted")
+        for file in self.files:
+            if file.subs_extracted:
+                print(f"{file.title}'s subs and fonts have already been extracted")
                 continue
-            self.ui.update_task("Subs", e.ep_num, len(self.episodes))
-            has_subs = bool(e.sub_info and e.sub_info.text_tracks)
+            self.ui.update_task("Subs", file.number, len(self.files))
+            has_subs = bool(file.sub_info and file.sub_info.text_tracks)
             if not has_subs:
-                print(f"Episode {e.ep_num} does not have a sub track")
-                e.sub_enc = None
+                print(f"{file.title} does not have a sub track")
+                file.sub_enc = None
 
             # Extract the attachments (fonts) from whichever file we're burning in subs from
             if self.hardsub_all:
-                font_src, font_info = e.sub_src, e.sub_info
+                font_src, font_info = file.sub_src, file.sub_info
             else:
-                font_src, font_info = e.hardsub_src, e.hardsub_info
+                font_src, font_info = file.hardsub_src, file.hardsub_info
             if (font_src and font_src.suffix.lower() == ".mkv"
                     and font_info.tracks[0].attachments):
                 attachments = font_info.tracks[0].attachments
@@ -395,35 +394,35 @@ class Project:
                 else:
                     subnames = attachments.split(delim)
                 if not subnames:
-                    print(f"{e.ep_num} does not have subtitle attachments")
+                    print(f"{file.title} does not have subtitle attachments")
                 else:
                     mkv_extract(font_src, "attachments", self.fonts_dir, list(range(1,len(subnames)+1)), subnames,
                                 ui_manager=self.ui)
             def _extract_sub(src, info, track, name, convert_to_srt):
                 t = info.text_tracks[track]
                 fmt = (t.format or t.codec_id or "").lower()
-                return extract_sub_track(src, track, self.workdir, name + str(e.ep_num),
+                return extract_sub_track(src, track, self.workdir, name + str(file.number),
                                          self.ui, convert_to_srt=convert_to_srt, sub_format=fmt)
 
             # Extract a sidecar for the ffmpeg hardsub filter (keep ASS/etc, convert Timed Text)
             if self.hardsub_all:
                 if has_subs:
-                    if e.sub_src.suffix.lower() != ".srt":
-                        e.sub_enc = _extract_sub(e.sub_src, e.sub_info, e.sub_track, "sub", False)
+                    if file.sub_src.suffix.lower() != ".srt":
+                        file.sub_enc = _extract_sub(file.sub_src, file.sub_info, file.sub_track, "sub", False)
                     else:
-                        e.sub_enc = e.sub_src
-                    e.sub_track = 0
-            elif e.hardsub_src:
-                if e.hardsub_src.suffix.lower() != ".srt":
-                    e.hardsub_src = _extract_sub(e.hardsub_src, e.hardsub_info, e.hardsub_track, "hsub", False)
-                    e.hardsub_track = 0
-                e.hardsub_enc = e.hardsub_src
+                        file.sub_enc = file.sub_src
+                    file.sub_track = 0
+            elif file.hardsub_src:
+                if file.hardsub_src.suffix.lower() != ".srt":
+                    file.hardsub_src = _extract_sub(file.hardsub_src, file.hardsub_info, file.hardsub_track, "hsub", False)
+                    file.hardsub_track = 0
+                file.hardsub_enc = file.hardsub_src
                 print(f"Final hardsub source configured")
 
             # Mux-bound track: extract/convert only when needed; keep
             # SubRip-compatible text tracks directly from the source container.
             if has_subs and not self.hardsub_all:
-                sub_track_info = e.sub_info.text_tracks[e.sub_track]
+                sub_track_info = file.sub_info.text_tracks[file.sub_track]
                 sub_fmt = (sub_track_info.format or "").lower()
                 sub_codec_id = (sub_track_info.codec_id or "").lower()
                 # If it's already plain SubRip-compatible text (SRT/UTF-8),
@@ -434,39 +433,39 @@ class Project:
                     or sub_codec_id in ("s_text/utf8", "srt")
                 ):
                     print(
-                        f"Subtitle track {e.sub_track} is already SubRip-compatible "
+                        f"Subtitle track {file.sub_track} is already SubRip-compatible "
                         f"({sub_fmt or sub_codec_id}), keeping original stream for muxing"
                     )
-                    e.sub_enc = e.sub_src
+                    file.sub_enc = file.sub_src
                 else:
                     print(
-                        f"Subtitle track {e.sub_track} is {sub_fmt or sub_codec_id or 'unknown'}, "
+                        f"Subtitle track {file.sub_track} is {sub_fmt or sub_codec_id or 'unknown'}, "
                         f"extracting/converting for muxing"
                     )
-                    e.sub_enc = _extract_sub(
-                        e.sub_src,
-                        e.sub_info,
-                        e.sub_track,
+                    file.sub_enc = _extract_sub(
+                        file.sub_src,
+                        file.sub_info,
+                        file.sub_track,
                         "sub",
                         True,
                     )
-                    e.sub_track = 0
-                    e.sub_info = MediaInfo.parse(e.sub_enc)
+                    file.sub_track = 0
+                    file.sub_info = MediaInfo.parse(file.sub_enc)
                     print(f"Final sub source configured")
 
-            e.subs_extracted = True
+            file.subs_extracted = True
 
         self.save()
             
         
-    def _run_encode(self, ep: Episode, crf, out_path, **clip) -> Path:
-        """Encode an episode's video with the project's settings.
+    def _run_encode(self, file: MediaFile, crf, out_path, **clip) -> Path:
+        """Encode a file's video with the project's settings.
 
         Everything that encodes video goes through here, so that profiling
         measures exactly what the real passes will run. `clip` can limit how much
-        of the episode is encoded, using encode_video's start_time/stop_time.
+        of the file is encoded, using encode_video's start_time/stop_time.
         """
-        return encode_video(ep,
+        return encode_video(file,
                             out_path=out_path,
                             crf=crf,
                             profile=self.profile,
@@ -480,24 +479,24 @@ class Project:
                             ui_manager=self.ui,
                             **clip)
 
-    def encode_vid(self, ep: Episode, crf, force=False):
-        if ep.vid_enc and not force:
-            print(f"Encoded video file found at {ep.vid_enc}, skipping...")
+    def encode_vid(self, file: MediaFile, crf, force=False):
+        if file.vid_enc and not force:
+            print(f"Encoded video file found at {file.vid_enc}, skipping...")
             return
-        print(f"Encoding video {ep.ep_num} - {ep.ep_name}")
-        self.ui.update_task("Ep", ep.ep_num, len(self.episodes))
+        print(f"Encoding video for {file.title}")
+        self.ui.update_task("File", file.number, len(self.files))
         self.ui.update_status(f"Encoding video with {self._rate_str(crf)}")
-        ep.vid_enc = self._run_encode(ep, crf, self.workdir)
+        file.vid_enc = self._run_encode(file, crf, self.workdir)
 
-        print(f"Saved encoded video to {ep.vid_enc}")
-        self.ui.update_episode_progress(100.0)
+        print(f"Saved encoded video to {file.vid_enc}")
+        self.ui.update_file_progress(100.0)
         self.save()
         
-    def finalize_episode(self, ep: Episode):
-        self.ui.update_task("Mux", ep.ep_num, len(self.episodes))
-        self.ui.update_status(f"Muxing {ep.ep_name}")
-        ep.final = mux_mkv(ep, self.outputdir, ui_manager=self.ui, hardsub_global=self.hardsub_all)
-        print(f"Marked episode {ep.ep_name} as finalized")
+    def finalize_file(self, file: MediaFile):
+        self.ui.update_task("Mux", file.number, len(self.files))
+        self.ui.update_status(f"Muxing {file.title}")
+        file.final = mux_mkv(file, self.outputdir, ui_manager=self.ui, hardsub_global=self.hardsub_all)
+        print(f"Marked {file.title} as finalized")
         self.save()
 
     
@@ -513,16 +512,16 @@ class Project:
         
         workpath = self._ensure_dir("./profile", "profiling")
 
-        # Each source gets its own curve, measured from its first episode
-        profile_eps = {}
-        for e in self.episodes:
-            profile_eps.setdefault(e.source, e)
-        print(f"Need to profile {len(profile_eps)} source(s)")
+        # Each source gets its own curve, measured from its first file
+        profile_files = {}
+        for file in self.files:
+            profile_files.setdefault(file.source, file)
+        print(f"Need to profile {len(profile_files)} source(s)")
 
         point = 0
-        for source, ep in profile_eps.items():
+        for source, file in profile_files.items():
             model = self.sources[source]
-            print(f"Profiling source {source + 1} using episode {ep.ep_num}")
+            print(f"Profiling source {source + 1} using {file.title}")
             for crf in crfs:
                 point += 1
             # while self.current_crf <= range_hi:
@@ -531,8 +530,8 @@ class Project:
                     continue
                 print(f"Profiling video with crf: {crf}")
                 self.ui.update_status(f"Profiling video with crf: {crf}")
-                self.ui.update_task("Profile", point, len(profile_eps) * len(crfs))
-                result = self._run_encode(ep, crf, workpath,
+                self.ui.update_task("Profile", point, len(profile_files) * len(crfs))
+                result = self._run_encode(file, crf, workpath,
                             #start_time=300, # start after openings
                             stop_time="01:00:00")
                             #stop_time="00:05:00") # Low value for testing
@@ -562,27 +561,27 @@ class Project:
 
     def process_audio(self):
         # First loop either encodes the audio or validates the codec
-        for e in self.episodes:
-            # print(e.media_info.audio_tracks[e.aud_track].to_data())
-            if e.aud_enc:
+        for file in self.files:
+            # print(file.media_info.audio_tracks[file.aud_track].to_data())
+            if file.aud_enc:
                 print("Encoded audio file found, skipping encode...")
                 continue
             # Check our audio format and take the appropriate action
-            track = e.audio_info.audio_tracks[e.aud_track]
+            track = file.audio_info.audio_tracks[file.aud_track]
             audformat = self._audio_codec_name(track)
             audformat_other = track.other_format[0]
             supported = audformat in self.profile.supported_audio_codecs
             if supported and not self.encode_aud:
                 if audformat == "DTS" and audformat_other != "DTS":
                     print(f"Fancy DTS \"{audformat_other}\" detected, extracting elementary DTS")
-                    self.ui.update_task("Audio", e.ep_num, len(self.episodes))
-                    self.ui.update_status(f"Extracting DTS for episode {e.ep_num}")
-                    e.aud_enc = extract_elementary_dts_audio(e,
+                    self.ui.update_task("Audio", file.number, len(self.files))
+                    self.ui.update_status(f"Extracting DTS for {file.title}")
+                    file.aud_enc = extract_elementary_dts_audio(file,
                         out_path=self.workdir,
                         ui_manager=self.ui)
                     # Set the track to 0 for the new file
-                    e.aud_track = 0
-                    print(f"Saved DTS elementary stream to {e.aud_enc}")
+                    file.aud_track = 0
+                    print(f"Saved DTS elementary stream to {file.aud_enc}")
                 else:
                     print(f"Audio track of type {audformat} is valid, continuing")
             else:
@@ -590,34 +589,33 @@ class Project:
                     print(f"{audformat} is supported, but we've been asked to encode the audio")
                 else:
                     print(f"{audformat} isn't in the list of supported codecs, {self.profile.supported_audio_codecs}")
-                print(f"Encoding episode {e.ep_num} audio")
-                self.ui.update_task("Audio", e.ep_num, len(self.episodes))
-                self.ui.update_status(f"Encoding audio for episode {e.ep_num}")
-                # save audio file to episode class
-                e.aud_enc = encode_audio(e,
+                print(f"Encoding the audio of {file.title}")
+                self.ui.update_task("Audio", file.number, len(self.files))
+                self.ui.update_status(f"Encoding audio for {file.title}")
+                file.aud_enc = encode_audio(file,
                             out_path=self.workdir,
                             profile=self.profile,
                             ui_manager=self.ui)
                 # Set the track to 0 for the new file
-                e.aud_track = 0
-                print(f"Saved encoded audio to {e.aud_enc}")
+                file.aud_track = 0
+                print(f"Saved encoded audio to {file.aud_enc}")
             self.save()
                 
         
         # Loop over again to tally the audio size
         print("Re-calculating total audio size")
         self.total_audio_size = 0
-        for e in self.episodes:
+        for file in self.files:
             # get the audio bitrate and add it to cumulative
             # re-scan if we've modified the audio somehow
-            if e.aud_enc is not None:
-                print(f"Re-scanning episode {e.ep_num} audio")
-                e.audio_info = MediaInfo.parse(e.aud_enc)
+            if file.aud_enc is not None:
+                print(f"Re-scanning the audio of {file.title}")
+                file.audio_info = MediaInfo.parse(file.aud_enc)
             else:
-                e.aud_enc = e.aud_src
-            # print(e.aud_enc)
+                file.aud_enc = file.aud_src
+            # print(file.aud_enc)
             # print(audio_info.audio_tracks[0].to_data())
-            self.total_audio_size += e.audio_info.audio_tracks[e.aud_track].stream_size
+            self.total_audio_size += file.audio_info.audio_tracks[file.aud_track].stream_size
         
         print(f"Processed all audio with a total stream size of {self.total_audio_size} bytes")
         print(f"or {(self.total_audio_size / self.TARGET_SIZE)*100:.3f}% of the disc")
@@ -625,10 +623,10 @@ class Project:
     def check_size_threshhold(self, thresh=constants.THRESHHOLD):
         # Calculate the total size
         self.total_project_size = 0
-        for e in self.episodes:
-            if not e.final:
-                raise PipelineError(f"Episode {e.ep_num} hasn't been finalized")
-            self.total_project_size += MediaInfo.parse(e.final).tracks[0].file_size
+        for file in self.files:
+            if not file.final:
+                raise PipelineError(f"{file.title} hasn't been finalized")
+            self.total_project_size += MediaInfo.parse(file.final).tracks[0].file_size
         
         print(f"Total project size is {self.total_project_size} bytes")
         percent_off = (self.total_project_size - self.TARGET_SIZE) / self.TARGET_SIZE
@@ -693,12 +691,12 @@ class Project:
                 self.current_crf = self.last_attempted_crf * (1-percent_to_change)
                 print(f"We were under by {self.last_percent_off*100}%, adjusting by {percent_to_change*100}%")            
         
-        # We are starting new and haven't processed any episodes
-        if not self.eps_to_process:
+        # We are starting new and haven't processed any files
+        if not self.files_to_process:
             print("Starting our processing step fresh")
-            self.eps_to_process = self.episodes.copy()
-            for e in self.eps_to_process:
-                e.reset()
+            self.files_to_process = self.files.copy()
+            for file in self.files_to_process:
+                file.reset()
             # Figure out what crf to use
             if self.two_pass and not self.last_attempted_crf:
                 if crf_hint:
@@ -738,7 +736,7 @@ class Project:
 
         print(f"Pass {self.num_iterations + 1}: encoding the project with {self._rate_str(self.current_crf)}, last attempted was {self.last_attempted_crf}")
         self.ui.update_pass(self.num_iterations + 1)
-        self.encode_episodes(self.eps_to_process, self.current_crf)
+        self.encode_files(self.files_to_process, self.current_crf)
         self.last_attempted_crf = self.current_crf
         self.last_percent_off = self.check_size_threshhold(thresh)
         self._record_size_history(self.last_percent_off)
@@ -752,31 +750,31 @@ class Project:
 
     # This is where we'll spawn a server and distribute work.
     # For now we just do it locally
-    def encode_episodes(self, episode_list, crf):
-        total_eps = len(self.episodes)
-        current_idx = total_eps - len(episode_list) + 1
+    def encode_files(self, file_list, crf):
+        total_files = len(self.files)
+        current_idx = total_files - len(file_list) + 1
 
-        # Add a new line here to print the current episode index
-        print(f"Processing episode {current_idx} of {total_eps}")
+        # Add a new line here to print the current file index
+        print(f"Processing file {current_idx} of {total_files}")
 
-        while episode_list:
-            e = episode_list[0] # get a ref to the first element
+        while file_list:
+            file = file_list[0] # get a ref to the first element
 
             # Update overall progress
-            still_to_encode = sum(ep.duration_src for ep in episode_list[1:] if not ep.vid_enc)
-            self.ui.update_overall_progress(current_idx-1, total_eps, still_to_encode)
-            self.ui.update_status(f"{self._rate_str(crf)} | Processing {e.ep_name}")
+            still_to_encode = sum(later.duration_src for later in file_list[1:] if not later.vid_enc)
+            self.ui.update_overall_progress(current_idx-1, total_files, still_to_encode)
+            self.ui.update_status(f"{self._rate_str(crf)} | Processing {file.title}")
 
             # We haven't encoded
-            if not e.vid_enc:
-                self.encode_vid(e, crf)
+            if not file.vid_enc:
+                self.encode_vid(file, crf)
                 self.save()
-                e.final = None # We've re-encoded so we'll need to re-finalize
-            if not e.final:
-                self.finalize_episode(e)
-            # if everything went well, this is where we can remove the episode from the list.
+                file.final = None # We've re-encoded so we'll need to re-finalize
+            if not file.final:
+                self.finalize_file(file)
+            # if everything went well, this is where we can remove the file from the list.
             # When resuming it may have already been finalized, it's still done with.
-            episode_list.pop(0)
+            file_list.pop(0)
             current_idx += 1
             self.save()
                 
@@ -788,8 +786,8 @@ class Project:
             # The project hasn't been started
             if self.project_state is self.state.NEW:
                 self.ui.update_status("Scanning media files...")
-                # We need to scan the episodes to get our info
-                self.scan_episodes()
+                # We need to scan the files to get our info
+                self.scan_files()
                 self.project_state = self.state.AUDIO
                 self.save()
                 continue
@@ -834,5 +832,5 @@ class Project:
 
         print(f"Yay we're done after {self.num_iterations} tries")
         self.ui.update_status("Complete!")
-        self.ui.update_episode_progress(100.0)
-        self.ui.update_overall_progress(len(self.episodes), len(self.episodes))
+        self.ui.update_file_progress(100.0)
+        self.ui.update_overall_progress(len(self.files), len(self.files))
