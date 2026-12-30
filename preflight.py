@@ -24,24 +24,24 @@ def run_preflight(project) -> None:
     """Raise a PipelineError listing everything that would stop `project`."""
     if project.project_state is project.state.DONE:
         return
-    problems = (_check_tools(project.profile) + _check_files(project.files) + _check_outputs(project)
+    problems = (_check_tools(project.profile, project.ui) + _check_files(project.files) + _check_outputs(project)
                 + _check_workspace(project) + _check_hdr(project) + _check_languages(project.files))
     if problems:
         raise PipelineError("\n".join(["Can't start the project:", *(f"  - {p}" for p in problems)]))
     print("Preflight checks passed")
 
 
-def _check_tools(profile) -> list:
+def _check_tools(profile, ui) -> list:
     problems = [f"{tool} wasn't found, install {package} and make sure it's on the PATH"
                 for tool, package in TOOLS.items() if not shutil.which(tool)]
     if not MediaInfo.can_parse():
         problems.append("the MediaInfo library couldn't be loaded, install libmediainfo")
     if shutil.which("ffmpeg"):
-        problems += _check_encoder(profile.video_codec)
+        problems += _check_encoder(profile.video_codec, ui)
     return problems
 
 
-def _check_encoder(codec) -> list:
+def _check_encoder(codec, ui) -> list:
     """Encode a single frame. This covers ffmpeg builds without the encoder as
     well as hardware encoders that can't use the GPU."""
     result = subprocess.run(
@@ -54,7 +54,8 @@ def _check_encoder(codec) -> list:
         encoding="utf-8", errors="replace")
     if result.returncode == 0:
         return []
-    print(result.stdout)
+    for line in result.stdout.splitlines():
+        ui.log_tool(line)
     return [f"ffmpeg can't encode with {codec} on this machine, its output is in the log above"]
 
 

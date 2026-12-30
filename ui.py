@@ -21,9 +21,18 @@ import sys
 import threading
 import time
 from collections import deque
+from enum import Enum, auto
+
 from blessed import Terminal
 
 from runner import Progress
+
+
+class LogKind(Enum):
+    """What a log line is, which decides its colour."""
+    MESSAGE = auto()    # from us, including everything we print
+    TOOL = auto()       # output of ffmpeg, mkvmerge, etc.
+    ERROR = auto()      # why we had to stop
 
 
 def create_ui(run_log=None):
@@ -69,10 +78,14 @@ class PlainUI:
     def __exit__(self, *_):
         return False
 
-    def log(self, message: str):
+    def log(self, message: str, kind: LogKind = LogKind.MESSAGE):
         msg = self.term.strip_seqs(message).rstrip()
         self._save(msg)
         self._write(msg + "\n")
+
+    def log_tool(self, line: str):
+        """Log a line of an external tool's output."""
+        self.log(line, LogKind.TOOL)
 
     def ask(self, question: str) -> str:
         """Ask the user something, and return what they type."""
@@ -136,7 +149,11 @@ class UIManager(PlainUI):
     SCROLLBACK_MAX = 1000   # bounded history kept for repaint on resize
     HISTORY_MAX = 2000      # bounded size-error history for the History bar
     HIST_SAT_CAP = 0.25     # |percent_off| at which block colour is fully saturated
-    LOG_GREY = (170, 170, 170)  # rgb for scrollback text colour
+    LOG_COLORS = {          # rgb for scrollback text colour
+        LogKind.MESSAGE: (170, 170, 170),
+        LogKind.TOOL: (110, 110, 110),
+        LogKind.ERROR: (230, 90, 90),
+    }
     DIV_CHAR = '━'          # heavy horizontal box-drawing char
     # Subtle grey-gradient background per encode stat (xterm 256-color indices).
     # Picked as a gentle ramp down from the center; tweak to taste.
@@ -164,7 +181,7 @@ class UIManager(PlainUI):
         self._ov_total = 0
         self._running = False
         self._size = (0, 0)
-        self._scrollback = deque(maxlen=self.SCROLLBACK_MAX)
+        self._scrollback = deque(maxlen=self.SCROLLBACK_MAX)  # (line, LogKind)
         self._history = deque(maxlen=self.HISTORY_MAX)
         self._divider_cache = ("", 0)  # (rendered_string, width)
         self._resize_stop = threading.Event()
@@ -289,19 +306,19 @@ class UIManager(PlainUI):
         # whose combined visual rows fit in the region.
         selected = []
         used = 0
-        for line in reversed(self._scrollback):
+        for line, kind in reversed(self._scrollback):
             n = self._visual_rows(line, w)
             if used + n > region_h:
                 break
-            selected.append((line, n))
+            selected.append((line, kind, n))
             used += n
         selected.reverse()
         # Place the tail flush to the bottom of the region.
         row = region_h - used
         out = []
-        for line, n in selected:
+        for line, kind, n in selected:
             out.append(self.term.move_xy(0, row)
-                       + self.term.clear_eol + self._style_log(line))
+                       + self.term.clear_eol + self._style_log(line, kind))
             row += n
         return "".join(out)
 
@@ -349,8 +366,8 @@ class UIManager(PlainUI):
         self._divider_cache = (rendered, w)
         return rendered
 
-    def _style_log(self, line):
-        return self.term.color_rgb(*self.LOG_GREY)(line)
+    def _style_log(self, line, kind):
+        return self.term.color_rgb(*self.LOG_COLORS[kind])(line)
 
     def _label(self, text):
         """Truncate/pad a label to LABEL_W chars so bars line up."""
@@ -454,11 +471,11 @@ class UIManager(PlainUI):
 
     # ---- public API ---------------------------------------------------
 
-    def log(self, message: str):
+    def log(self, message: str, kind: LogKind = LogKind.MESSAGE):
         msg = self.term.strip_seqs(message).rstrip()
         with self._lock:
             self._save(msg)
-            self._scrollback.append(msg)
+            self._scrollback.append((msg, kind))
             if not self._running:
                 # Not print(), as that could be redirected right back to us
                 self._write(msg + "\n")
@@ -472,7 +489,7 @@ class UIManager(PlainUI):
             # natively, so copy/paste keeps them as a single line.
             bot = self._scroll_bot_row()
             self._paint(self.term.move_xy(0, bot), "\n",
-                        self.term.move_xy(0, bot), self.term.clear_eol, self._style_log(msg))
+                        self.term.move_xy(0, bot), self.term.clear_eol, self._style_log(msg, kind))
 
     def ask(self, question: str) -> str:
         self.log(question)

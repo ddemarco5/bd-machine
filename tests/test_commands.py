@@ -63,7 +63,7 @@ def test_mkvtoolnix_progress_moves_the_bar_instead_of_the_log(monkeypatch, show_
     shown = MagicMock()
     commands._run_mkvtool(["mkvmerge"], shown, "Muxing", show_progress=show_progress)
     assert shown.update_file_progress.call_args_list == moves
-    assert [c.args[0] for c in shown.log.call_args_list] == ["The file is 100% fine", "Done."]
+    assert [c.args[0] for c in shown.log_tool.call_args_list] == ["The file is 100% fine", "Done."]
 
 
 def test_encoding_moves_the_bar_and_clears_its_stats(monkeypatch):

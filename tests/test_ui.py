@@ -8,7 +8,7 @@ from blessed import Terminal
 
 import ui
 from runner import Progress
-from ui import PlainUI, UIManager, create_ui
+from ui import LogKind, PlainUI, UIManager, create_ui
 from ui_redirector import PrintRedirector
 
 STATS = Progress(position_ms=6_005_000, frame=145000, fps=61.2, bitrate_kbps=18397.9, speed=2.54)
@@ -177,6 +177,22 @@ def test_every_update_is_a_single_synchronized_write(panel):
     assert all(w.startswith(manager.SYNC_START) and w.endswith(manager.SYNC_END) for w in writes)
 
 
+def test_log_colours_survive_a_resize(panel):
+    manager = panel(80)
+    manager._running = True
+    print_to = PrintRedirector(manager)
+    print_to.write("from us\n")
+    manager.log_tool("from ffmpeg")
+    manager.log("ERROR: oh no", LogKind.ERROR)
+    expected = [manager.term.color_rgb(*manager.LOG_COLORS[kind])(line) for line, kind in (
+        ("from us", LogKind.MESSAGE), ("from ffmpeg", LogKind.TOOL), ("ERROR: oh no", LogKind.ERROR))]
+    assert len({line.split("m")[0] for line in expected}) == 3
+    assert all(line in manager._out.getvalue() for line in expected)
+    manager._out = io.StringIO()
+    manager._on_resize()
+    assert all(line in manager._out.getvalue() for line in expected)
+
+
 @pytest.mark.parametrize("line, rows", [("", 1), ("a" * 10, 1), ("a" * 11, 2), ("進" * 5, 2), ("進" * 10, 3)])
 def test_wrapped_lines_are_never_given_too_few_rows(panel, line, rows):
     assert panel(10)._visual_rows(line, 10) == rows
@@ -247,7 +263,9 @@ def test_plain_output_has_only_the_log(monkeypatch):
         plain.update_overall_progress(1, 2)
         plain.update_encode_stats(STATS)
         plain.log("\x1b[31m進撃の巨人\x1b[0m")
-    assert raw.getvalue().decode("utf-8").split() == ["進撃の巨人"]
+        plain.log_tool("Done.")
+        plain.log("ERROR", LogKind.ERROR)
+    assert raw.getvalue().decode("utf-8").split() == ["進撃の巨人", "Done.", "ERROR"]
 
 
 def test_plain_ui_can_do_everything_the_panel_can():

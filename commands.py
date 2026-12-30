@@ -17,7 +17,7 @@ def _run(command, ui_manager: UIManager, task: str, on_line=None, on_progress=No
     str_command = [str(c) for c in command]
     tool = str_command[0]
     try:
-        result = run_tool(str_command, on_line or ui_manager.log, on_progress)
+        result = run_tool(str_command, on_line or ui_manager.log_tool, on_progress)
     except FileNotFoundError as e:
         raise PipelineError(f"{task} failed: couldn't find {tool}, is it installed and on the PATH?") from e
     if result == 0:
@@ -64,7 +64,7 @@ def _run_mkvtool(command, ui_manager: UIManager, task: str, show_progress=True) 
     def show_line(line):
         match = MKVTOOL_PROGRESS.fullmatch(line)
         if not match:
-            ui_manager.log(line)
+            ui_manager.log_tool(line)
         elif show_progress:
             ui_manager.update_file_progress(float(match[1]))
 
@@ -89,7 +89,7 @@ def _read_start(src, stream, ui_manager: UIManager) -> float | None:
         try:
             starts.append(float(line.rstrip(",")) * 1000)
         except ValueError: # "N/A", or a warning
-            ui_manager.log(line)
+            ui_manager.log_tool(line)
 
     _run(["ffprobe", "-v", "error",
           "-select_streams", stream,
@@ -172,7 +172,7 @@ def measure_audio(file, ui_manager: UIManager) -> int:
         if packet.isdigit():
             size += int(packet)
         else:
-            ui_manager.log(line)
+            ui_manager.log_tool(line)
 
     _run(["ffprobe", "-v", "error",
           "-select_streams", f"a:{file.aud_track}",

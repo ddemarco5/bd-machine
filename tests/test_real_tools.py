@@ -9,6 +9,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from pymediainfo import MediaInfo
@@ -412,8 +413,11 @@ def test_preflight_knows_mkvmerges_languages():
 
 
 def test_preflight_rejects_an_unknown_encoder():
-    assert preflight._check_encoder("libx264") == []
-    assert preflight._check_encoder("not_an_encoder") != []
+    ui = MagicMock()
+    assert preflight._check_encoder("libx264", ui) == []
+    ui.log_tool.assert_not_called()
+    assert preflight._check_encoder("not_an_encoder", ui) != []
+    assert any("not_an_encoder" in c.args[0] for c in ui.log_tool.call_args_list)
 
 
 def test_main_reports_errors_without_a_traceback():
