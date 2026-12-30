@@ -1,0 +1,209 @@
+import pickle
+from pathlib import Path
+
+import pytest
+
+import project as project_module
+from conftest import audio, media_info, text
+from errors import PipelineError
+from project import Project
+
+
+def scanned(proj):
+    proj.scan_episodes()
+    return proj.episodes[0]
+
+
+# --- scanning --------------------------------------------------------------
+
+def test_streams_default_to_the_video_file(make_project, media):
+    ep = scanned(make_project())
+    assert ep.aud_src == ep.sub_src == ep.vid_src
+    assert media.parsed == ["video.mkv"]
+    assert ep.hardsub_src is None
+
+
+def test_separate_files_are_each_scanned(make_project, media):
+    media["audio.mka"] = media_info()
+    media["subs.srt"] = media_info()
+    ep = scanned(make_project({"aud_src": "audio.mka", "sub_src": "subs.srt"}))
+    assert ep.audio_info is media["audio.mka"]
+    assert ep.sub_info is media["subs.srt"]
+
+
+@pytest.mark.parametrize("options, track", [
+    ({"hardsub_track": 0}, 0), # 0 is a track, not "off"
+    ({"hardsub_track": 2}, 2),
+    ({"hardsub_src": "video.mkv"}, 0),
+    ({"hardsub_src": "video.mkv", "hardsub_track": 1}, 1),
+])
+def test_either_hardsub_option_enables_it(make_project, options, track):
+    ep = scanned(make_project(options))
+    assert ep.hardsub_src == ep.vid_src
+    assert ep.hardsub_info is ep.media_info
+    assert ep.hardsub_track == track
+
+
+def test_video_flags(make_project, media):
+    media["video.mkv"] = media_info(hdr_format="Dolby Vision", scan_type="Interlaced", framerate_num="24000", framerate_den="1001")
+    ep = scanned(make_project())
+    assert ep.hdr and ep.interlaced and ep.framerate == "24000/1001"
+
+
+# --- audio -----------------------------------------------------------------
+
+@pytest.mark.parametrize("track, encode_aud, expected", [
+    (audio("AC-3"), False, None),
+    (audio("AC-3"), True, "aac"),
+    (audio("MPEG Audio", profile="Layer 3"), False, None), # how MediaInfo reports MP3
+    (audio("MPEG Audio", profile="Layer 2"), False, "aac"),
+    (audio("FLAC"), False, "aac"),
+    (audio("DTS"), False, None),
+    (audio("DTS", other="DTS XLL"), False, "copy"), # DTS-HD, so take the core
+])
+@pytest.mark.parametrize("aud_src", [None, "audio.mka"])
+def test_audio_handling(make_project, media, tools, track, encode_aud, expected, aud_src):
+    source = aud_src or "video.mkv"
+    media[source] = media_info(audio_tracks=[audio(), track])
+    proj = make_project({"aud_src": aud_src, "aud_track": 1}, encode_aud=encode_aud)
+    proj.scan_episodes()
+    proj.process_audio()
+
+    ep = proj.episodes[0]
+    if expected is None:
+        assert tools.commands == []
+        assert (ep.aud_enc, ep.aud_track) == (Path(source), 1)
+    else:
+        command = tools.named("ffmpeg")[0]
+        assert command[command.index("-c:a") + 1] == expected
+        assert ep.aud_enc.parent == Path("work") and ep.aud_track == 0
+
+
+# --- subtitles -------------------------------------------------------------
+
+def extracted(proj):
+    proj.scan_episodes()
+    proj.extract_subs_and_fonts()
+    return proj.episodes[0]
+
+
+@pytest.mark.parametrize("hardsub_all", [False, True])
+def test_episode_without_subtitles(make_project, hardsub_all):
+    assert extracted(make_project(hardsub_all=hardsub_all)).sub_enc is None
+
+
+def test_srt_tracks_are_muxed_straight_from_the_source(make_project, media, tools):
+    media["video.mkv"] = media_info(text_tracks=[text(), text()])
+    ep = extracted(make_project({"sub_track": 1}))
+    assert (ep.sub_enc, ep.sub_track) == (Path("video.mkv"), 1)
+    assert tools.commands == []
+
+
+def test_other_formats_are_converted_to_srt(make_project, media):
+    media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")])
+    ep = extracted(make_project({"sub_track": 1}))
+    assert (ep.sub_enc, ep.sub_track) == (Path("work/sub1.srt"), 0)
+
+
+def test_per_episode_hardsub_keeps_the_soft_track(make_project, media):
+    media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")])
+    ep = extracted(make_project({"hardsub_track": 1}))
+    assert ep.hardsub_enc == Path("work/hsub1.ass")
+    assert ep.sub_enc == Path("video.mkv")
+
+
+def test_fonts_come_from_the_file_being_burned_in(make_project, media, tools):
+    media["video.mkv"] = media_info(text_tracks=[text()], attachments="wrong.ttf")
+    media["forced.mkv"] = media_info(text_tracks=[text("ASS", "S_TEXT/ASS")], attachments="a.ttf / b.ttf")
+    extracted(make_project({"hardsub_src": "forced.mkv"}))
+    [command] = tools.named("mkvextract")
+    assert Path(command[1]).name == "forced.mkv"
+    assert [arg.split(":")[0] + Path(arg).name for arg in command[3:]] == ["1a.ttf", "2b.ttf"]
+
+
+# --- encoding and resuming -------------------------------------------------
+
+def test_profiling_runs_the_same_encode_as_the_real_thing(make_project, media, tools):
+    media["video.mkv"] = media_info(text_tracks=[text(), text("ASS", "S_TEXT/ASS")], hdr_format="Dolby Vision")
+    proj = make_project({"hardsub_track": 1}, cropstring="1:2:3:4", scalestring="1920:-2", videotune="uhq")
+    ep = extracted(proj)
+    run = tools.run
+    def run_and_write(command):
+        Path(command[-1]).touch() # profiling deletes each file afterwards
+        return run(command)
+    tools.run = run_and_write
+
+    tools.commands.clear()
+    proj.profile_crf_curve(20, 30)
+    profiled = list(tools.commands)
+    tools.commands.clear()
+    for crf in ep.source.model.crf_data:
+        proj.encode_vid(ep, crf, force=True)
+
+    assert len(profiled) == 4
+    for profile_command, real_command in zip(profiled, tools.commands, strict=True):
+        clip = profile_command.index("-t")
+        del profile_command[clip:clip + 2]
+        assert profile_command[:-1] == real_command[:-1]
+
+
+def test_resuming_with_an_already_finished_episode(make_project, tools):
+    """Stopping between finishing an episode and unqueueing it used to loop forever."""
+    proj = make_project()
+    ep = proj.episodes[0]
+    ep.vid_enc = ep.final = Path("done.mkv")
+    turns = iter(range(10))
+    proj.ui.update_status.side_effect = lambda *_: next(turns)
+    queue = [ep]
+    proj.encode_episodes(queue, 20)
+    assert queue == [] and tools.commands == []
+
+
+def test_interrupted_save_keeps_the_previous_one(make_project, monkeypatch):
+    proj = make_project()
+    proj.save()
+    before = Path("test.pkl").read_bytes()
+
+    def interrupted(_, file):
+        file.write(b"half a proj")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(project_module.pickle, "dump", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        proj.save()
+    assert Path("test.pkl").read_bytes() == before
+
+
+def test_save_and_load(make_project):
+    proj = make_project({"name": "Saved"})
+    proj.project_state = proj.state.PROCESSING
+    proj.save()
+    loaded = Project.load_or_build("test")
+    assert loaded.project_state is Project.state.PROCESSING
+    assert loaded.episodes[0].ep_name == "Saved"
+    assert loaded.profile == proj.profile
+
+
+def test_state_numbers_never_change():
+    """Saved projects store these, so renumbering makes them load as the wrong state."""
+    assert {s.name: s.value for s in Project.state} == {
+        "NEW": 1, "AUDIO": 3, "SUBS": 4, "PROFILE": 5, "PROCESSING": 6, "DONE": 7}
+
+
+def test_saved_models_refer_to_their_function_by_name(make_project):
+    assert b"linear_function" in pickle.dumps(make_project().fine_tune_model)
+
+
+# --- setup -----------------------------------------------------------------
+
+def test_directories_are_created(make_project):
+    make_project()
+    assert all(Path(d).is_dir() for d in ("work", "out", "fonts"))
+
+
+def test_fonts_dir_cannot_be_the_work_dir(make_project):
+    with pytest.raises(PipelineError, match="cannot be identical"):
+        make_project().set_fonts_dir("work")
+
+
+def test_unnamed_episode_gets_a_name(make_project):
+    assert make_project({"name": None}).episodes[0].ep_name == "Episode 1"

@@ -1,0 +1,56 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import preflight
+from errors import PipelineError
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """A machine with everything installed, for tests to take things away from."""
+    state = SimpleNamespace(tools=set(preflight.TOOLS), mediainfo=True, encoder_exit_code=0)
+    monkeypatch.setattr(preflight.shutil, "which", lambda tool: tool if tool in state.tools else None)
+    monkeypatch.setattr(preflight.MediaInfo, "can_parse", lambda: state.mediainfo)
+    monkeypatch.setattr(preflight.subprocess, "run",
+                        lambda *_, **__: SimpleNamespace(returncode=state.encoder_exit_code, stdout="no capable devices"))
+    Path("video.mkv").touch()
+    return state
+
+
+def test_everything_present(machine, make_project):
+    preflight.run_preflight(make_project())
+
+
+def test_all_problems_are_listed_together(machine, make_project):
+    machine.tools = {"ffmpeg"}
+    machine.mediainfo = False
+    machine.encoder_exit_code = 1
+    with pytest.raises(PipelineError) as error:
+        preflight.run_preflight(make_project({"aud_src": "gone.mka"}))
+    for expected in ("mkvmerge", "mkvextract", "mkvpropedit", "MediaInfo", "hevc_nvenc", "gone.mka"):
+        assert expected in str(error.value)
+    assert "video.mkv" not in str(error.value)
+
+
+def test_missing_ffmpeg(machine, make_project):
+    machine.tools.remove("ffmpeg")
+    with pytest.raises(PipelineError, match="ffmpeg wasn't found"):
+        preflight.run_preflight(make_project())
+
+
+def test_resuming_needs_the_extracted_file_not_its_source(machine, make_project):
+    proj = make_project({"aud_src": "gone.mka"})
+    proj.episodes[0].aud_enc = Path("work/aud1.dts")
+    with pytest.raises(PipelineError, match="aud1.dts doesn't exist"):
+        preflight.run_preflight(proj)
+    Path("work/aud1.dts").touch()
+    preflight.run_preflight(proj)
+
+
+def test_finished_projects_are_skipped(machine, make_project):
+    machine.tools.clear()
+    proj = make_project({"vid_src": "gone.mkv"})
+    proj.project_state = proj.state.DONE
+    preflight.run_preflight(proj)

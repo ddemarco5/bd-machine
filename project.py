@@ -62,6 +62,7 @@ class Project:
         self.eps_to_process = None
         self.last_percent_off = None
         self.num_iterations = 0
+        self.passes_this_run = 0 # counts towards constants.MAX_PASSES
         
         # The fine-tune linear model
         self.fine_tune_model = Model(ModelType.LINEAR, maxsize=4)
@@ -222,7 +223,8 @@ class Project:
     def _bracket_crf(self, crf):
         """Hold a proposed crf between the ones we already know are too big and
         the ones we know fit, so the search always narrows and can't bounce
-        between the same few values.
+        between the same few values. Returns the lowest crf known to fit once
+        there is nothing better left to try.
         """
         # The highest crf that was oversized, and the lowest above it that fit
         too_big = max((c for c, off in self.crf_results.items() if off > 0), default=None)
@@ -230,14 +232,15 @@ class Project:
                     if off <= 0 and (too_big is None or c > too_big)), default=None)
 
         if too_big is None:
-            return min(crf, fits)
+            return crf if crf < fits else self._snap_crf(fits - constants.NVENC_CQ_STEP)
         if fits is None:
             return crf if crf > too_big else self._snap_crf(too_big + constants.NVENC_CQ_STEP)
-        if too_big < crf < fits or crf == fits == self.last_attempted_crf:
+        if too_big < crf < fits:
             return crf
         # Split the difference. This rounds up to `fits` once there's nothing left between
         crf = self._snap_crf((too_big + fits) / 2)
-        print(f"CRF {too_big} was oversized and {fits} fits, trying {crf}")
+        if crf != self.last_attempted_crf:
+            print(f"CRF {too_big} was oversized and {fits} fits, trying {crf}")
         return crf
 
     def _rate_str(self, crf):
@@ -721,9 +724,15 @@ class Project:
                 # Only ever handed back the crf we just ran if nothing better is left to try
                 if self.current_crf == self.last_attempted_crf:
                     if self.last_percent_off <= 0:
-                        print(f"Stalled at CRF {self.current_crf} (undersized by {self.last_percent_off*100:.2f}%). Accepting as final.")
+                        print(f"CRF {self.current_crf} is the best that fits (off by {self.last_percent_off*100:.2f}%). Accepting as final.")
                         return True
                     raise PipelineError(f"Still oversized at the maximum CRF of {self.current_crf}, this project can't fit the disc")
+
+        # Checked here, as only now do we know that the last pass wasn't good enough
+        if self.passes_this_run >= constants.MAX_PASSES:
+            raise PipelineError(
+                f"Still off by {self.last_percent_off*100:.2f}% after {self.passes_this_run} passes, stopping here. "
+                "The last pass is in the output directory. Run the project again to keep trying.")
 
         print(f"Encoding the project with {self._rate_str(self.current_crf)}, last attempted was {self.last_attempted_crf}")
         self.encode_episodes(self.eps_to_process, self.current_crf)
@@ -808,15 +817,11 @@ class Project:
                 continue
             elif self.project_state is self.state.PROCESSING:
                 self.ui.update_status("Beginning video encoding...")
-                passes = 0
+                self.passes_this_run = 0
                 while (not self.approach_threshhold(crf_hint)):
                     self.num_iterations += 1
-                    passes += 1
+                    self.passes_this_run += 1
                     self.save()
-                    if passes >= constants.MAX_PASSES and not self._on_target():
-                        raise PipelineError(
-                            f"Still off by {self.last_percent_off*100:.2f}% after {passes} passes, stopping here. "
-                            "The last pass is in the output directory. Run the project again to keep trying.")
                 self.project_state = self.state.DONE
                 self.save()
                 continue

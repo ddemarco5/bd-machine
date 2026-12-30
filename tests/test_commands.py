@@ -1,0 +1,199 @@
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import commands
+import constants
+from errors import PipelineError
+
+X265 = replace(constants.UBP_X700, video_codec="libx265")
+
+
+def option(command, name):
+    """The value that follows `name`, which has to be there exactly once."""
+    assert command.count(name) == 1, f"{name} in {command}"
+    return command[command.index(name) + 1]
+
+
+def encode(tools, profile=constants.UBP_X700, crf=20, hardsub_all=False, episode=(), **settings):
+    ep = SimpleNamespace(**dict(ep_num=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, hdr=False,
+                                interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(episode))
+    settings = dict(cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) | settings
+    out = commands.encode_video(ep, Path("work"), profile, crf, hardsub_all, Path("fonts"), None, **settings)
+    command = tools.commands[-1]
+    assert command[-1] == str(out.absolute())
+    return command
+
+
+# --- running tools ---------------------------------------------------------
+
+def test_failure_names_the_task_tool_and_code(tools):
+    tools.exit_codes["ffmpeg"] = 8
+    with pytest.raises(PipelineError, match="Encoding video for episode 1 failed: ffmpeg exited with code 8"):
+        encode(tools)
+
+
+def test_missing_tool_is_reported(monkeypatch):
+    def not_found(*_, **__):
+        raise FileNotFoundError
+    monkeypatch.setattr(commands.FFmpegOutputHandler, "run_command", not_found)
+    with pytest.raises(PipelineError, match="couldn't find mkvmerge"):
+        commands._run_mkvtool(["mkvmerge"], None, "Muxing")
+
+
+def test_mkvtoolnix_warnings_are_not_failures(tools):
+    tools.exit_codes["mkvmerge"] = 1
+    commands._run_mkvtool(["mkvmerge"], None, "Muxing")
+    tools.exit_codes["mkvmerge"] = 2
+    with pytest.raises(PipelineError):
+        commands._run_mkvtool(["mkvmerge"], None, "Muxing")
+
+
+def test_exit_code_1_from_ffmpeg_is_a_failure(tools):
+    tools.exit_codes["ffmpeg"] = 1
+    with pytest.raises(PipelineError):
+        encode(tools)
+
+
+# --- encode_video ----------------------------------------------------------
+
+@pytest.mark.parametrize("profile", [constants.UBP_X700, constants.BDP_S3700, X265])
+def test_ffmpeg_errors_are_shown(tools, profile):
+    assert option(encode(tools, profile), "-v") == "error"
+
+
+def test_nvenc_cq_is_rounded_to_what_the_driver_honours(tools):
+    command = encode(tools, crf=20.3)
+    assert option(command, "-cq") == "20.25"
+    assert "-b:v" not in command
+
+
+def test_two_pass_targets_a_bitrate(tools):
+    command = encode(tools, crf=18_000_000.7, two_pass=True)
+    assert option(command, "-b:v") == "18000000"
+    assert option(command, "-multipass") == "fullres"
+    assert "-cq" not in command
+
+
+@pytest.mark.parametrize("profile", [constants.BDP_S3700, X265])
+def test_software_encoders_use_crf(tools, profile):
+    assert option(encode(tools, profile, crf=18.5), "-crf") == "18.5"
+
+
+@pytest.mark.parametrize("profile", [constants.UBP_X700, X265])
+def test_tonemapping_has_a_vulkan_device(tools, profile):
+    command = encode(tools, profile, episode={"hdr": True})
+    assert "libplacebo=" in option(command, "-vf")
+    assert command.index("-init_hw_device") < command.index("-i")
+
+
+def test_keeping_hdr_does_not_tonemap(tools):
+    command = encode(tools, episode={"hdr": True}, keephdr=True)
+    assert "-vf" not in command
+    assert "-init_hw_device" not in command
+    assert option(command, "-strict") == "unofficial"
+
+
+def test_filters_are_joined_in_order(tools):
+    command = encode(tools, episode={"interlaced": True, "hardsub_enc": Path("forced.ass")},
+                     cropstring="1:2:3:4", scalestring="1920:-2")
+    names = [f.split("=")[0] for f in option(command, "-vf").split(",")]
+    assert names == ["yadif", "crop", "scale", "subtitles"]
+
+
+def test_no_filters_by_default(tools):
+    assert "-vf" not in encode(tools)
+
+
+@pytest.mark.parametrize("hardsub_all, expected", [(True, "full.srt"), (False, "forced.ass")])
+def test_burns_in_the_right_subtitles(tools, hardsub_all, expected):
+    subs = {"sub_enc": Path("full.srt"), "hardsub_enc": Path("forced.ass")}
+    assert f"{expected}:fontsdir=" in option(encode(tools, hardsub_all=hardsub_all, episode=subs), "-vf")
+
+
+def test_optional_settings(tools):
+    command = encode(tools, constants.BDP_S3700, episode={"framerate": "24000/1001"}, videotune="film", stop_time="01:00:00")
+    assert option(command, "-r") == "24000/1001"
+    assert option(command, "-tune") == "film"
+    assert option(command, "-t") == "01:00:00"
+
+
+def test_leaving_out_an_encode_setting_is_an_error():
+    """Profiling once left out videotune, and a default hid it."""
+    with pytest.raises(TypeError, match="videotune"):
+        commands.encode_video(None, None, None, 20, False, None, None,
+                              cropstring=None, scalestring=None, keephdr=False, two_pass=False)
+
+
+def test_filter_paths_survive_ffmpegs_unescaping():
+    def unescape(s):
+        out, chars = "", iter(s)
+        for c in chars:
+            out += next(chars) if c == "\\" else c
+        return out
+    path = Path("it's [a], b;c") / "sub.srt"
+    escaped = commands._escape_filter_path(path)
+    # Once by the filtergraph and once by the filter's own options
+    assert unescape(unescape(escaped)) == path.absolute().as_posix()
+    # Nothing may end the filter early after the first pass
+    assert "[" not in escaped.replace("\\[", "") and "," not in escaped.replace("\\,", "")
+
+
+# --- extract_sub_track -----------------------------------------------------
+
+@pytest.mark.parametrize("to_srt, format, codec, name", [
+    (True, "ass", "srt", "sub1.srt"),
+    (False, "ass", "copy", "sub1.ass"),
+    (False, "utf-8", "copy", "sub1.srt"),
+    (False, "timed text", "srt", "sub1.srt"), # not usable as its own file, so always converted
+])
+def test_extract_subtitles(tools, to_srt, format, codec, name):
+    out = commands.extract_sub_track(Path("video.mkv"), 2, Path("work"), "sub1", None, to_srt, format)
+    assert out == Path("work") / name
+    assert option(tools.commands[0], "-c:s") == codec
+    assert option(tools.commands[0], "-map") == "0:s:2"
+
+
+def test_bitmap_subtitles_are_refused(tools):
+    with pytest.raises(PipelineError, match="bitmap"):
+        commands.extract_sub_track(Path("video.mkv"), 0, Path("work"), "sub1", None, True, "pgs")
+
+
+# --- mux_mkv ---------------------------------------------------------------
+
+def mux(tools, hardsub_global=False, **episode):
+    ep = SimpleNamespace(**dict(ep_num=1, ep_name="Pilot", vid_enc=Path("vid1.mkv"), aud_enc=Path("video.mkv"),
+                                sub_enc=Path("video.mkv"), hardsub_enc=None,
+                                get_vid_tracknum_absolute=lambda: 0, get_aud_tracknum_absolute=lambda: 1,
+                                get_sub_tracknum_absolute=lambda: 5) | episode)
+    return commands.mux_mkv(ep, Path("out"), None, hardsub_global), tools.commands[-1]
+
+
+def test_mux_sets_the_subtitle_language_on_the_chosen_track(tools):
+    _, command = mux(tools)
+    assert option(command, "--subtitle-tracks") == "5"
+    assert "5:eng" in command
+    assert option(command, "--track-order") == "0:0,1:1,2:5"
+
+
+@pytest.mark.parametrize("hardsub_global, episode, expected", [
+    (False, {}, True),
+    (False, {"hardsub_enc": Path("forced.ass")}, True), # forced lines burned in, the rest stay soft
+    (True, {}, False),
+    (False, {"sub_enc": None}, False),
+])
+def test_mux_includes_soft_subtitles(tools, hardsub_global, episode, expected):
+    _, command = mux(tools, hardsub_global, **episode)
+    assert ("--subtitle-tracks" in command) == expected
+
+
+@pytest.mark.parametrize("num, name, expected", [
+    (1, "Pilot", "01 - Pilot.mkv"),
+    (100, "Pilot", "100 - Pilot.mkv"),
+    (2, "Who: What/Where?", "02 - Who_ What_Where_.mkv"),
+])
+def test_output_filename(tools, num, name, expected):
+    out, _ = mux(tools, ep_num=num, ep_name=name)
+    assert out == Path("out") / expected

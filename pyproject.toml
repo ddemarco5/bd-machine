@@ -11,3 +11,16 @@ dependencies = [
     "scipy>=1.18.1",
     "srt>=3.5.3",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-markers"
+markers = [
+    "real_tools: runs the real ffmpeg and MKVToolNix, skipped where they aren't installed",
+]
