@@ -41,24 +41,29 @@ from episode import Episode
 from project import Project
 
 
-PROJECT_KEYS = {
-    "work_dir", "output_dir", "fonts_dir", "profile", "hdr", "hardsub",
-    "encode_aud", "target_size", "cropstring", "scalestring", "videotune",
-}
-
-
-def _resolve_profile(name):
-    profile = getattr(constants, name, None)
-    if profile is None:
-        raise ValueError(f"Unknown profile '{name}' (no such attribute in constants.py)")
-    return profile
-
-
-def _resolve_target_size(name):
+def _resolve_constant(kind, name):
     resolved = getattr(constants, name, None)
     if resolved is None:
-        raise ValueError(f"Unknown target_size constant '{name}'")
+        raise ValueError(f"Unknown {kind} '{name}' (no such attribute in constants.py)")
     return resolved
+
+
+def _as_is(value):
+    return value
+
+
+# Optional `project:` keys -> (Project attribute, conversion). Keys left out of
+# the YAML keep the Project's current value.
+OPTIONAL_SETTINGS = {
+    "target_size": ("TARGET_SIZE", lambda name: _resolve_constant("target_size", name)),
+    "hdr": ("hdr", bool),
+    "hardsub": ("hardsub_all", bool),
+    "encode_aud": ("encode_aud", bool),
+    "cropstring": ("cropstring", _as_is),
+    "scalestring": ("scalestring", _as_is),
+    "videotune": ("videotune", _as_is),
+}
+PROJECT_KEYS = {"work_dir", "output_dir", "fonts_dir", "profile", *OPTIONAL_SETTINGS}
 
 
 def build_project_from_yaml(yaml_path, ui_manager=None):
@@ -99,22 +104,11 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     proj.set_work_dir(proj_cfg["work_dir"])
     proj.set_output_dir(proj_cfg["output_dir"])
     proj.set_fonts_dir(proj_cfg["fonts_dir"])
-    proj.profile = _resolve_profile(proj_cfg["profile"])
+    proj.profile = _resolve_constant("profile", proj_cfg["profile"])
 
-    if "target_size" in proj_cfg:
-        proj.TARGET_SIZE = _resolve_target_size(proj_cfg["target_size"])
-    if "hdr" in proj_cfg:
-        proj.hdr = bool(proj_cfg["hdr"])
-    if "hardsub" in proj_cfg:
-        proj.hardsub_all = bool(proj_cfg["hardsub"])
-    if "encode_aud" in proj_cfg:
-        proj.encode_aud = bool(proj_cfg["encode_aud"])
-    if "cropstring" in proj_cfg:
-        proj.cropstring = proj_cfg["cropstring"]
-    if "scalestring" in proj_cfg:
-        proj.scalestring = proj_cfg["scalestring"]
-    if "videotune" in proj_cfg:
-        proj.videotune = proj_cfg["videotune"]
+    for key, (attr, convert) in OPTIONAL_SETTINGS.items():
+        if key in proj_cfg:
+            setattr(proj, attr, convert(proj_cfg[key]))
 
     # --- Sources ---
     for src in sources_cfg:

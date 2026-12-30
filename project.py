@@ -116,28 +116,27 @@ class Project:
             pickle.dump(self, f)
         os.replace(tmp_file, f"{self.name}.pkl")
             
+    @staticmethod
+    def _ensure_dir(path, label) -> Path:
+        path = Path(path)
+        if not path.exists():
+            print(f"Defined {label} directory doesn't exist. Creating...")
+            path.mkdir()
+        return path
+
     def set_work_dir(self, workdir):
-        self.workdir = Path(workdir)
-        if not self.workdir.exists():
-            print("Defined workspace directory doesn't exist. Creating...")
-            Path.mkdir(self.workdir)
-            
+        self.workdir = self._ensure_dir(workdir, "workspace")
+
     def set_output_dir(self, outdir):
-        self.outputdir = Path(outdir)
-        if not self.outputdir.exists():
-            print("Defined output directory doesn't exist. Creating...")
-            Path.mkdir(self.outputdir)
-            
+        self.outputdir = self._ensure_dir(outdir, "output")
+
     def set_fonts_dir(self, fontdir):
         # font dir cannot be the same as workdir due to an ffmpeg interaction
-        self.fonts_dir = Path(fontdir)
-        if self.fonts_dir == self.workdir:
+        if Path(fontdir) == self.workdir:
             print("Fonts directory and workspace directory cannot be identical")
             exit(1)
-        if not self.fonts_dir.exists():
-            print("Defined fonts directory doesn't exist. Creating...")
-            Path.mkdir(self.fonts_dir)
-        
+        self.fonts_dir = self._ensure_dir(fontdir, "fonts")
+
     def set_all_audio_tracks(self, tracknum):
         print(f"Setting all audio tracks to {tracknum}")
         for e in self.episodes:
@@ -306,6 +305,21 @@ class Project:
         for e in self.episodes:
             e.reset()
         
+    @staticmethod
+    def _resolve_stream(e: Episode, label, src, info):
+        """Work out which file one of an episode's streams comes from.
+
+        Returns (src, MediaInfo), falling back to the video file when the stream
+        doesn't have a file of its own.
+        """
+        if not src or src == e.vid_src:
+            print(f"{label.capitalize()} source is the same as video")
+            return e.vid_src, e.media_info
+        if not info:
+            print(f"Parsing separate {label} source {src}")
+            info = MediaInfo.parse(src)
+        return src, info
+
     def scan_episodes(self):
         #self.total_duration = 0
         # Loop through the eps and gather MediaInfo
@@ -318,36 +332,13 @@ class Project:
             e.media_info = MediaInfo.parse(e.vid_src)
             # print(e.media_info.to_json())
             # exit()
-            if (e.aud_src
-                and not e.audio_info
-                and (e.aud_src != e.vid_src)):
-                    print(f"Parsing separate audio source {e.aud_src}")
-                    e.audio_info = MediaInfo.parse(e.aud_src)
-            else:
-                print("Audio source is the same as video")
-                e.aud_src = e.vid_src
-                e.audio_info = e.media_info
-            if (e.sub_src 
-                and not e.sub_info
-                and (e.sub_src != e.vid_src)):
-                    print(f"Parsing separate sub source {e.sub_src}")
-                    e.sub_info = MediaInfo.parse(e.sub_src)
-            else:
-                print("Sub source is the same as video")
-                e.sub_src = e.vid_src
-                e.sub_info = e.media_info         
+            e.aud_src, e.audio_info = self._resolve_stream(e, "audio", e.aud_src, e.audio_info)
+            e.sub_src, e.sub_info = self._resolve_stream(e, "sub", e.sub_src, e.sub_info)
             # Either hardsub option on its own is enough to ask for a hardsub
-            if e.hardsub_track is not None and not e.hardsub_src:
-                print("Hardsub source is the same as video")
-                e.hardsub_src = e.vid_src
-            if e.hardsub_src:
+            if e.hardsub_src or e.hardsub_track is not None:
+                e.hardsub_src, e.hardsub_info = self._resolve_stream(e, "hardsub", e.hardsub_src, e.hardsub_info)
                 if e.hardsub_track is None:
                     e.hardsub_track = 0
-                if e.hardsub_src == e.vid_src:
-                    e.hardsub_info = e.media_info
-                elif not e.hardsub_info:
-                    print(f"Parsing separate hardsub source {e.hardsub_src}")
-                    e.hardsub_info = MediaInfo.parse(e.hardsub_src)
 
             if e.media_info:
                 e.duration_src = float(e.media_info.video_tracks[0].duration)
@@ -532,11 +523,8 @@ class Project:
         # fix up our crfs with our rounding function
         crfs[:] = [self._snap_crf(c) for c in crfs]
         
-        workpath = Path("./profile")
-        if not workpath.exists():
-            print("creating temporary profiling directory")
-            Path.mkdir(workpath)
-        
+        workpath = self._ensure_dir("./profile", "profiling")
+
         # We need a new profile curve for each unique video source
         profile_eps = []
         for s in self.sources:
@@ -692,16 +680,18 @@ class Project:
         print(f"We are off by {percent_off*100}% and our goal is {thresh*100*-1}")
         return percent_off   
      
+    def _threshhold(self) -> float:
+        return constants.TWO_PASS_THRESHHOLD if self.two_pass else constants.THRESHHOLD
+
     def _on_target(self) -> bool:
         """Did the last pass land in the threshhold, on the undersized side?"""
-        thresh = constants.TWO_PASS_THRESHHOLD if self.two_pass else constants.THRESHHOLD
-        return -thresh < self.last_percent_off <= 0
+        return -self._threshhold() < self.last_percent_off <= 0
 
     # Intended to be run again and again in the state machine until the project threshhold is reached    
     def approach_threshhold(self, crf_hint=None) -> bool:
         # TODO: probably change all this logic to a state machine so nothing falls through the gaps
         # Logic to calculate the new crf mid-project
-        thresh = constants.TWO_PASS_THRESHHOLD if self.two_pass else constants.THRESHHOLD
+        thresh = self._threshhold()
         # Video bytes we're aiming for in 2-pass mode (land mid-window, undersized)
         vid_aim = self.TARGET_SIZE * (1 - thresh / 2) - self.total_audio_size
         if not self.last_percent_off:

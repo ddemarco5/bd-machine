@@ -50,17 +50,22 @@ def fmt_sub(sub: srt.Subtitle) -> str:
     return f"#{sub.index} {fmt_ts(sub.start)} --> {fmt_ts(sub.end)} | {sub.content!r}"
 
 
+def _ask(msg: str) -> str:
+    """Show `msg` and return the user's reply, exiting if stdin has closed."""
+    sys.stdout.write(f"{msg}: ")
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    if not line:
+        print()
+        sys.exit(1)
+    return line.strip().lower()
+
+
 def prompt(msg: str, choices: str) -> str:
     """Prompt until the user enters one of the single-letter choices."""
     valid = set(choices.lower())
     while True:
-        sys.stdout.write(f"{msg} [{'/'.join(choices)}]: ")
-        sys.stdout.flush()
-        line = sys.stdin.readline()
-        if not line:
-            print()
-            sys.exit(1)
-        ans = line.strip().lower()
+        ans = _ask(f"{msg} [{'/'.join(choices)}]")
         if ans in valid:
             return ans
         print(f"  please enter one of: {', '.join(choices)}")
@@ -69,13 +74,7 @@ def prompt(msg: str, choices: str) -> str:
 def prompt_int_list(msg: str, max_n: int) -> list:
     """Prompt for a comma-separated list of 1..max_n, or 'none'."""
     while True:
-        sys.stdout.write(f"{msg}: ")
-        sys.stdout.flush()
-        line = sys.stdin.readline()
-        if not line:
-            print()
-            sys.exit(1)
-        ans = line.strip().lower()
+        ans = _ask(msg)
         if ans in ("", "none", "n"):
             return []
         try:
@@ -89,14 +88,8 @@ def prompt_int_list(msg: str, max_n: int) -> list:
 
 def prompt_int(msg: str) -> int:
     while True:
-        sys.stdout.write(f"{msg}: ")
-        sys.stdout.flush()
-        line = sys.stdin.readline()
-        if not line:
-            print()
-            sys.exit(1)
         try:
-            return int(line.strip())
+            return int(_ask(msg))
         except ValueError:
             print("  enter an integer")
 

@@ -13,6 +13,17 @@ def _run(command, ui_manager: UIManager, episode_duration_ms: float = 0) -> int:
     handler = FFmpegOutputHandler(ui_manager, episode_duration_ms=episode_duration_ms)
     return handler.run_command(str_command, shell=False)
 
+def _ffmpeg_command(infile, args, outfile, global_args=()) -> list:
+    """Wrap `args` (the output options) in the parts every ffmpeg call shares."""
+    return ["ffmpeg", "-y",
+            "-v", "error",
+            "-hide_banner",
+            *global_args,
+            "-stats",
+            "-i", infile.absolute(),
+            *args,
+            outfile.absolute()]
+
 def _run_mkvtool(command, ui_manager: UIManager) -> int:
     """Run an MKVToolNix command. Those exit 1 for "finished, with warnings",
     so report that as success and leave 2+ as failure."""
@@ -38,18 +49,14 @@ def _safe_filename(name: str) -> str:
 def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
     filename = "aud" + str(episode.ep_num) + ".mkv"
     
-    command = ["ffmpeg", "-y",
-               "-v", "error",
-               #"-hide_banner",
-               "-stats",
-               "-i", episode.aud_src.absolute(), 
-               "-c:a", profile.audio_codec, 
-               #"-b:a", profile.audio_bitrate, 
-               "-q:a", profile.audio_qual,
-               "-ac", "2", 
-               "-map", "a:" + str(episode.aud_track),
-               "-map_metadata", "-1",
-               (out_path / filename).absolute()]
+    command = _ffmpeg_command(episode.aud_src, [
+        "-c:a", profile.audio_codec,
+        #"-b:a", profile.audio_bitrate,
+        "-q:a", profile.audio_qual,
+        "-ac", "2",
+        "-map", "a:" + str(episode.aud_track),
+        "-map_metadata", "-1",
+    ], out_path / filename)
     if _run(command, ui_manager) != 0:
         return None
     # ffmpeg aac bug, stream size isn't correctly written to output file.
@@ -65,27 +72,22 @@ def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
 def extract_elementary_dts_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
     filename = "aud" + str(episode.ep_num) + ".dts"
     
-    command = ["ffmpeg", "-y",     
-               "-v", "error",
-               "-stats",
-               "-i", episode.aud_src.absolute(),
-               "-map", "a:" + str(episode.aud_track),
-               "-c:a", "copy", 
-               "-bsf:a", "dca_core",
-               (out_path / filename).absolute()]
+    command = _ffmpeg_command(episode.aud_src, [
+        "-map", "a:" + str(episode.aud_track),
+        "-c:a", "copy",
+        "-bsf:a", "dca_core",
+    ], out_path / filename)
     if _run(command, ui_manager) != 0:
         return None
     return out_path / filename
 
 def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_manager: UIManager, start_time=None, stop_time=None, cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) -> None:
   
-    filename = "vid" + str(episode.ep_num)
-    if keephdr:
-        # TODO: for dolby vision this will need to be changed to ts or mp4 (depending on audio)
-        filename += ".mkv"
-    else:
-        filename += ".mkv"
-    
+    # TODO: for dolby vision this will need to be changed to ts or mp4 (depending on audio)
+    outfile = out_path / ("vid" + str(episode.ep_num) + ".mkv")
+    use_nvenc = profile.video_codec == "hevc_nvenc"
+    tonemap = episode.hdr and not keephdr
+
     # build the level-setting string based on the encoder chosen
     if profile.video_codec == "libx264" or \
        profile.video_codec == "hevc_nvenc":
@@ -105,7 +107,7 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         # This is a fix for the intel vulkan mesa drivers not playing nice with multiplane
         gpustring += ",disable_multiplane=1"
     
-    if profile.video_codec == "hevc_nvenc":
+    if use_nvenc:
         if two_pass:
             # crf holds the target video bitrate (bps). Open maxrate/bufsize to the
             # level max so the multipass algorithm can allocate bits freely.
@@ -126,58 +128,43 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
                          "-bufsize", "160M",
                          "-tier", "high",
                          "-lookahead_level", "3"]
-        # libplacebo (HDR -> SDR below) needs a vulkan device to upload to
-        hwinit = ["-init_hw_device", gpustring] if episode.hdr and not keephdr else []
-        command = ["ffmpeg", "-y",
-                "-v", "error",
-                "-hide_banner",
-                *hwinit,
-                "-stats",
-                "-i", episode.vid_src.absolute(),
-                "-c:v", profile.video_codec,
-                # "-pix_fmt", profile.pixel_format,
-                *level,
-                "-rc", "vbr",
-                *rate_args,
-                "-preset", "p7",
-                "-spatial-aq", "1",
-                "-temporal-aq", "1",
-                "-b_ref_mode", "2",
-                "-profile:v", "main10",
-                "-rc-lookahead", "40",
-                "-map", "v:" + str(episode.vid_track),
-                "-map_metadata", "-1",
-                    (out_path / filename).absolute()]
+        encoder_args = [
+            # "-pix_fmt", profile.pixel_format,
+            *level,
+            "-rc", "vbr",
+            *rate_args,
+            "-preset", "p7",
+            "-spatial-aq", "1",
+            "-temporal-aq", "1",
+            "-b_ref_mode", "2",
+            "-profile:v", "main10",
+            "-rc-lookahead", "40",
+        ]
     else:
-        command = ["ffmpeg", "-y",
-                "-v", "error",
-                "-hide_banner",
-                "-init_hw_device", gpustring,
-                "-stats",
-                "-i", episode.vid_src.absolute(),
-                "-c:v", profile.video_codec,
-                "-pix_fmt", profile.pixel_format,
-                *level,
-                "-crf", str(crf),
-                #    "-preset", "veryslow",
-                "-preset", "slow",
-                #"-tune", "animation",
-                "-map", "v:" + str(episode.vid_track),
-                "-map_metadata", "-1",
-                    (out_path / filename).absolute()]
-    
-    vid_filter_string = ""
+        encoder_args = [
+            "-pix_fmt", profile.pixel_format,
+            *level,
+            "-crf", str(crf),
+            # "-preset", "veryslow",
+            "-preset", "slow",
+            # "-tune", "animation",
+        ]
+
+    # nvenc only needs the vulkan device when libplacebo has to upload to it (HDR -> SDR below)
+    hwinit = ["-init_hw_device", gpustring] if tonemap or not use_nvenc else []
+
+    filters = []
     if episode.interlaced:
         print("Interlaced episode detected, deinterlacing")
-        vid_filter_string = "yadif=mode=0:parity=-1:deint=all,"
-        
+        filters.append("yadif=mode=0:parity=-1:deint=all")
+
     if cropstring:
         print(f"Cropstring detected: {cropstring}")
-        vid_filter_string += f"crop={cropstring},"   
-            
+        filters.append(f"crop={cropstring}")
+
     if scalestring:
         print(f"Scalestring detected: {scalestring}")
-        vid_filter_string += f"scale={scalestring},"
+        filters.append(f"scale={scalestring}")
 
     if ((hardsub_all and episode.sub_enc) or 
         episode.hardsub_enc):
@@ -189,58 +176,61 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
             sub_source = episode.hardsub_enc
         subpath = _escape_filter_path(sub_source)
         fontpath = _escape_filter_path(fontsdir)
-        vid_filter_string += f"subtitles=filename={subpath}:fontsdir={fontpath},"
+        filters.append(f"subtitles=filename={subpath}:fontsdir={fontpath}")
 
-    if episode.hdr and not keephdr:
+    if tonemap:
         print("HDR detected, using libplacebo to convert to SDR")
-        vid_filter_string += f"hwupload,libplacebo=tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=limited:deband=true:gamut_mode=desaturate:format={profile.pixel_format},hwdownload,format={profile.pixel_format},"
-
-    elif episode.hdr and keephdr:
+        filters += ["hwupload",
+                    f"libplacebo=tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=limited:deband=true:gamut_mode=desaturate:format={profile.pixel_format}",
+                    "hwdownload",
+                    f"format={profile.pixel_format}"]
+    elif episode.hdr:
         print("HDR source detected and our target video will also be hdr")
 
-        
-    if vid_filter_string != "":
-        filter_cmd = ["-vf", vid_filter_string]
-        #print(f"Video filter built: {filter_cmd}")
-        command = command[:-3] + filter_cmd + command[-3:]
-        #command.insert(-3, filter_cmd)
-    
+    filter_args = ["-vf", ",".join(filters)] if filters else []
+
+    # Options that only apply to some episodes or projects
+    extra_args = []
+
     # Add the rate if it's specificed in the episode
     if episode.framerate:
         print("adding framerate " + episode.framerate)
-        command = command[:-1] + ["-r", episode.framerate] + command[-1:]
-        
+        extra_args += ["-r", episode.framerate]
+
     # Add a start time if specified
     if start_time and episode.duration_src:
         print(f"adding a start time of {start_time}")
-        command = command[:10] + ["-ss", str(start_time)] + command[10:]
-        # print(command)
-        # exit()
-        
+        extra_args += ["-ss", str(start_time)]
+
     # Add a stop time if our video duration exceeds what is specified
     if stop_time and episode.duration_src:
         print("adding a stop time of " + stop_time)
-        command = command[:-1] + ["-t", stop_time] + command[-1:]
-        
+        extra_args += ["-t", stop_time]
+
     # Add a video tune option if provided
     if videotune:
         print(f"adding a video tune option of '{videotune}'")
-        command = command[:-1] + ["-tune", videotune] + command[-1:]
-        
+        extra_args += ["-tune", videotune]
+
     # Add option to allow our mp4 to be hdr/dv compliant
     if keephdr:
         print(f"enabling '-strict unofficial' to keep hdr")
-        command = command[:-1] + ["-strict", "unofficial"] + command[-1:]
-    
-    # print("about to run command:")
-    # print(command)
-    # exit()
-    
+        extra_args += ["-strict", "unofficial"]
+
+    command = _ffmpeg_command(episode.vid_src, [
+        "-c:v", profile.video_codec,
+        *encoder_args,
+        "-map", "v:" + str(episode.vid_track),
+        *filter_args,
+        "-map_metadata", "-1",
+        *extra_args,
+    ], outfile, global_args=hwinit)
+
     result = _run(command, ui_manager, episode_duration_ms=episode.duration_src)
     if result != 0:
         print(f"non-zero retcode for encode: {result}")
         exit(result)
-    return out_path / filename
+    return outfile
 
 def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager: UIManager):
     if len(track_ids) is not len(track_names):
@@ -281,13 +271,10 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
         filename = filename + "." + (fmt if fmt else "sub")
         codec = "copy"
     outfile = out_path / filename
-    command = ["ffmpeg", "-y",
-               "-v", "error",
-               "-stats",
-               "-i", src.absolute(),
-               "-map", "0:s:" + str(track),
-               "-c:s", codec,
-               outfile.absolute()]
+    command = _ffmpeg_command(src, [
+        "-map", "0:s:" + str(track),
+        "-c:s", codec,
+    ], outfile)
     result = _run(command, ui_manager)
     if result != 0:
         print(f"non-zero retcode for subtitle extract: {result}")
