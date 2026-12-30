@@ -11,6 +11,14 @@ THRESHHOLD_TARGET = THRESHHOLD / 2 # aim smack dab in the threshhold
 # via binary-search test (see test.py) across multiple base CQ values.
 NVENC_CQ_STEP = 0.25
 
+# Range we let the CRF/CQ search move in. 51 is the encoders' maximum, and nvenc
+# treats a CQ of 0 as "automatic" so we stay above it.
+CRF_MIN = 1
+CRF_MAX = 51
+
+# Full-project encode passes to attempt per run before giving up on the size target
+MAX_PASSES = 10
+
 # https://www.sony.com/electronics/support/res/manuals/4579/f2b13b14d596d6574a73a689b5d4b0dc/45796631M.pdf
 class BDP_S3700:
     # video info
@@ -22,7 +30,7 @@ class BDP_S3700:
     # audio info
     audio_codec = "aac"
     # "Dolby Digital, LPCM, AAC, MP3, Vorbis" from the manual
-    supported_audio_codecs=["AC-3","AAC","MP3","VORBIS"] # VORBIS might be wrong, verify
+    supported_audio_codecs=["AC-3","AAC","MP3","Vorbis"]
     audio_qual = "10"
     
     # subtitle info
@@ -44,7 +52,7 @@ class UBP_X700:
     audio_codec = "aac"
     # "Dolby Digital, LPCM, AAC, MP3, Vorbis" from the manual
     # NOTE: mkv playback does support dts audio contrary to the manual matrix. Potentially added in software update
-    supported_audio_codecs=["E-AC-3","AC-3","DTS","AAC","MP3","VORBIS"] # VORBIS might be wrong, verify
+    supported_audio_codecs=["E-AC-3","AC-3","DTS","AAC","MP3","Vorbis"]
     audio_qual = "10"
     
     # subtitle info
@@ -61,7 +69,8 @@ class TABLET:
     resolution = (1920,1200)
     
     # audio info
-    supported_audio_codecs=["E-AC-3","AC-3","DTS","AAC","MP3","VORBIS"] # VORBIS might be wrong, verify
+    audio_codec = "aac"
+    supported_audio_codecs=["E-AC-3","AC-3","DTS","AAC","MP3","Vorbis"]
     audio_qual = "10"
     
     # subtitle info

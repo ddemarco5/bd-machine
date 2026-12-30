@@ -72,6 +72,10 @@ class Project:
         # Persisted across pause/resume so the UI History bar survives reloads.
         self.size_history = []
 
+        # percent_off of every crf we've run a full pass at, so the search never
+        # goes back over ground it has already covered
+        self.crf_results = {}
+
     # Pickle stuff
     def __reduce__(self):
         # Return a tuple of the callable and the arguments to recreate the object
@@ -105,8 +109,12 @@ class Project:
         
     def save(self):
         print("Saving project to file")
-        with open(f"{self.name}.pkl", "wb") as f:
+        # Write to the side and swap it in, so being interrupted mid-save can't
+        # corrupt the existing project file
+        tmp_file = f"{self.name}.tmp.pkl"
+        with open(tmp_file, "wb") as f:
             pickle.dump(self, f)
+        os.replace(tmp_file, f"{self.name}.pkl")
             
     def set_work_dir(self, workdir):
         self.workdir = Path(workdir)
@@ -126,9 +134,9 @@ class Project:
         if self.fonts_dir == self.workdir:
             print("Fonts directory and workspace directory cannot be identical")
             exit(1)
-        if not self.outputdir.exists():
+        if not self.fonts_dir.exists():
             print("Defined fonts directory doesn't exist. Creating...")
-            Path.mkdir(self.outputdir)
+            Path.mkdir(self.fonts_dir)
         
     def set_all_audio_tracks(self, tracknum):
         print(f"Setting all audio tracks to {tracknum}")
@@ -177,7 +185,18 @@ class Project:
                 total_data_used += (bitrate/8) * (runtime_list[i]/1000)
             return (total_data_used + self.total_audio_size) - self.TARGET_SIZE
         
-        botrange, toprange = 1,40
+        # Don't go below the crfs we profiled. The real curve gets much steeper there than
+        # our model does, so extrapolating lands wildly oversized.
+        botrange = min(min(s.model.crf_data, default=constants.CRF_MIN) for s in self.sources)
+        toprange = 40
+        # bisect needs the target to fall inside the range, so handle being off either end
+        if weighted_crf(botrange) <= 0:
+            print(f"Even crf {botrange} is estimated to fit the disc, starting from there")
+            return self._snap_crf(botrange)
+        if weighted_crf(toprange) >= 0:
+            print(f"Even crf {toprange} isn't estimated to fit the disc, starting from there")
+            return self._snap_crf(toprange)
+
         result = root_scalar(weighted_crf, method="bisect", bracket=[botrange, toprange])
         
         if result.converged:
@@ -210,10 +229,35 @@ class Project:
         the undersized side of the size target. Keeps every downstream
         consumer — the encoder, last_attempted_crf, and fine_tune_model data
         points — in agreement about what CRF actually ran.
+
+        Also keeps the value within what the encoders accept, so a bad estimate
+        can't run away.
         """
+        crf = min(max(crf, constants.CRF_MIN), constants.CRF_MAX)
         if self.profile.video_codec == "hevc_nvenc":
             q = constants.NVENC_CQ_STEP
             return math.ceil(crf / q) * q
+        return crf
+
+    def _bracket_crf(self, crf):
+        """Hold a proposed crf between the ones we already know are too big and
+        the ones we know fit, so the search always narrows and can't bounce
+        between the same few values.
+        """
+        # The highest crf that was oversized, and the lowest above it that fit
+        too_big = max((c for c, off in self.crf_results.items() if off > 0), default=None)
+        fits = min((c for c, off in self.crf_results.items()
+                    if off <= 0 and (too_big is None or c > too_big)), default=None)
+
+        if too_big is None:
+            return min(crf, fits)
+        if fits is None:
+            return crf if crf > too_big else self._snap_crf(too_big + constants.NVENC_CQ_STEP)
+        if too_big < crf < fits or crf == fits == self.last_attempted_crf:
+            return crf
+        # Split the difference. This rounds up to `fits` once there's nothing left between
+        crf = self._snap_crf((too_big + fits) / 2)
+        print(f"CRF {too_big} was oversized and {fits} fits, trying {crf}")
         return crf
 
     def _rate_str(self, crf):
@@ -241,11 +285,8 @@ class Project:
                 self.add_source("Default")
             episode.source = self.sources[0]
 
-        # If we don't have to encode the audio we can save the passed src as the final data to be muxxed
-        if not self.encode_aud:
-            episode.aud_enc = episode.aud_src
-
-        # Same with subtitles
+        # If we don't have to burn in the subs we can save the passed src as the final data to be muxxed.
+        # Audio isn't handled here as process_audio has to check its codec first.
         if not self.hardsub_all:
             episode.sub_enc = episode.sub_src
 
@@ -281,7 +322,7 @@ class Project:
                 and not e.audio_info
                 and (e.aud_src != e.vid_src)):
                     print(f"Parsing separate audio source {e.aud_src}")
-                    e.audio_info = MediaInfo.parse(e.vid_src)
+                    e.audio_info = MediaInfo.parse(e.aud_src)
             else:
                 print("Audio source is the same as video")
                 e.aud_src = e.vid_src
@@ -295,16 +336,19 @@ class Project:
                 print("Sub source is the same as video")
                 e.sub_src = e.vid_src
                 e.sub_info = e.media_info         
-            if (e.hardsub_src 
-                and not e.hardsub_info
-                and (e.hardsub_src != e.vid_src)):
-                    print(f"Parsing separate hardsub source {e.hardsub_src}")
-                    e.hardsub_info = MediaInfo.parse(e.hardsub_src)
-            elif e.hardsub_track and not e.hardsub_src:
+            # Either hardsub option on its own is enough to ask for a hardsub
+            if e.hardsub_track is not None and not e.hardsub_src:
                 print("Hardsub source is the same as video")
                 e.hardsub_src = e.vid_src
-                e.hardsub_info = e.media_info
-                
+            if e.hardsub_src:
+                if e.hardsub_track is None:
+                    e.hardsub_track = 0
+                if e.hardsub_src == e.vid_src:
+                    e.hardsub_info = e.media_info
+                elif not e.hardsub_info:
+                    print(f"Parsing separate hardsub source {e.hardsub_src}")
+                    e.hardsub_info = MediaInfo.parse(e.hardsub_src)
+
             if e.media_info:
                 e.duration_src = float(e.media_info.video_tracks[0].duration)
                 #self.total_duration += e.duration_src
@@ -353,22 +397,23 @@ class Project:
 
     def extract_subs_and_fonts(self):
         for e in self.episodes:
-            if not e.sub_info:
-                print(f"Episode {e.ep_num} does not have a sub track, skipping")
-                continue
-            elif e.subs_extracted:
+            if e.subs_extracted:
                 print(f"Episode {e.ep_num}'s subs and fonts have already been extracted")
                 continue
-            # Extract the attachments (fonts)
-            if ((e.sub_src.suffix == ".mkv")
-                    and (self.hardsub_all or e.hardsub_src)
-                    and (e.sub_info.tracks[0].attachments)):
+            has_subs = bool(e.sub_info and e.sub_info.text_tracks)
+            if not has_subs:
+                print(f"Episode {e.ep_num} does not have a sub track")
+                e.sub_enc = None
 
-                if self.hardsub_all:
-                    attachments = e.sub_info.tracks[0].attachments
-                elif e.hardsub_info is not None:
-                    attachments = e.hardsub_info.tracks[0].attachments
-                
+            # Extract the attachments (fonts) from whichever file we're burning in subs from
+            if self.hardsub_all:
+                font_src, font_info = e.sub_src, e.sub_info
+            else:
+                font_src, font_info = e.hardsub_src, e.hardsub_info
+            if (font_src and font_src.suffix.lower() == ".mkv"
+                    and font_info.tracks[0].attachments):
+                attachments = font_info.tracks[0].attachments
+
                 subnames = []
                 delim = " / "
                 if delim not in attachments:
@@ -378,7 +423,7 @@ class Project:
                 if not subnames:
                     print(f"{e.ep_num} does not have subtitle attachments")
                 else:
-                    mkv_extract(e.sub_src, "attachments", self.fonts_dir, list(range(1,len(subnames)+1)), subnames,
+                    mkv_extract(font_src, "attachments", self.fonts_dir, list(range(1,len(subnames)+1)), subnames,
                                 ui_manager=self.ui)
             def _extract_sub(src, info, track, name, convert_to_srt):
                 t = info.text_tracks[track]
@@ -388,11 +433,12 @@ class Project:
 
             # Extract a sidecar for the ffmpeg hardsub filter (keep ASS/etc, convert Timed Text)
             if self.hardsub_all:
-                if e.sub_src.suffix.lower() != ".srt":
-                    e.sub_enc = _extract_sub(e.sub_src, e.sub_info, e.sub_track, "sub", False)
-                else:
-                    e.sub_enc = e.sub_src
-                e.sub_track = 0
+                if has_subs:
+                    if e.sub_src.suffix.lower() != ".srt":
+                        e.sub_enc = _extract_sub(e.sub_src, e.sub_info, e.sub_track, "sub", False)
+                    else:
+                        e.sub_enc = e.sub_src
+                    e.sub_track = 0
             elif e.hardsub_src:
                 if e.hardsub_src.suffix.lower() != ".srt":
                     e.hardsub_src = _extract_sub(e.hardsub_src, e.hardsub_info, e.hardsub_track, "hsub", False)
@@ -402,7 +448,7 @@ class Project:
 
             # Mux-bound track: extract/convert only when needed; keep
             # SubRip-compatible text tracks directly from the source container.
-            if not self.hardsub_all:
+            if has_subs and not self.hardsub_all:
                 sub_track_info = e.sub_info.text_tracks[e.sub_track]
                 sub_fmt = (sub_track_info.format or "").lower()
                 sub_codec_id = (sub_track_info.codec_id or "").lower()
@@ -433,9 +479,6 @@ class Project:
                     e.sub_track = 0
                     e.sub_info = MediaInfo.parse(e.sub_enc)
                     print(f"Final sub source configured")
-            elif not e.sub_enc:
-                e.sub_enc = e.sub_src
-                print(f"Final sub source configured")
 
             e.subs_extracted = True
 
@@ -519,7 +562,7 @@ class Project:
                             out_path=workpath,
                             crf=crf,
                             profile=self.profile,
-                            hardsub_all=(self.hardsub_all or ep.hardsub_info),
+                            hardsub_all=self.hardsub_all,
                             fontsdir=self.fonts_dir.absolute(),
                             #start_time=300, # start after openings
                             stop_time="01:00:00",
@@ -550,6 +593,14 @@ class Project:
                     print("Error reading bitrate from file, critical failure")
                     exit(1)
             
+    @staticmethod
+    def _audio_codec_name(track):
+        """MediaInfo's name for an audio track's codec, except that it reports MP3
+        as layer 3 of "MPEG Audio"."""
+        if track.format == "MPEG Audio" and track.format_profile == "Layer 3":
+            return "MP3"
+        return track.format
+
     def process_audio(self):
         # First loop either encodes the audio or validates the codec
         for e in self.episodes:
@@ -565,34 +616,31 @@ class Project:
                 assert False, "We should really never hit here"
                 print(e.audio_info)
                 audinfo = MediaInfo.parse(e.aud_src)
-            audformat = audinfo.audio_tracks[e.aud_track].format
+            audformat = self._audio_codec_name(audinfo.audio_tracks[e.aud_track])
             audformat_other = audinfo.audio_tracks[e.aud_track].other_format[0]
-            if audformat in self.profile.supported_audio_codecs:
-                e.audio_info = audinfo
-                # e.aud_enc = e.aud_src
-                if not self.encode_aud: # if we aren't forcing an encode
-                    if audformat == "DTS" and \
-                       "DTS" in self.profile.supported_audio_codecs and \
-                       audformat_other != "DTS":
-                        print(f"Fancy DTS \"{audformat_other}\" detected, extracting elementary DTS")
-                        self.ui.update_status(f"Extracting DTS for episode {e.ep_num}")
-                        result = extract_elementary_dts_audio(e,
-                            out_path=self.workdir,
-                            profile=self.profile,
-                            ui_manager=self.ui)
-                        if not result:
-                            print("Fatal error encoding audio")
-                            exit(1)
-                        e.aud_enc = result
-                        # Set the track to 0 for the new file
-                        e.aud_track = 0
-                        print(f"Saved DTS elementary stream to {e.aud_enc}")
-       
-                    print(f"Audio track of type {audinfo.audio_tracks[e.aud_track].format} is valid, continuing")
-                    continue
+            supported = audformat in self.profile.supported_audio_codecs
+            if supported and not self.encode_aud:
+                if audformat == "DTS" and audformat_other != "DTS":
+                    print(f"Fancy DTS \"{audformat_other}\" detected, extracting elementary DTS")
+                    self.ui.update_status(f"Extracting DTS for episode {e.ep_num}")
+                    result = extract_elementary_dts_audio(e,
+                        out_path=self.workdir,
+                        profile=self.profile,
+                        ui_manager=self.ui)
+                    if not result:
+                        print("Fatal error encoding audio")
+                        exit(1)
+                    e.aud_enc = result
+                    # Set the track to 0 for the new file
+                    e.aud_track = 0
+                    print(f"Saved DTS elementary stream to {e.aud_enc}")
+                else:
+                    print(f"Audio track of type {audformat} is valid, continuing")
             else:
-                print(f"{audformat} isn't in the list of supported codecs, {self.profile.supported_audio_codecs}") 
-                # In the case we fall through to here, encode the episode
+                if supported:
+                    print(f"{audformat} is supported, but we've been asked to encode the audio")
+                else:
+                    print(f"{audformat} isn't in the list of supported codecs, {self.profile.supported_audio_codecs}")
                 print(f"Encoding episode {e.ep_num} audio")
                 self.ui.update_status(f"Encoding audio for episode {e.ep_num}")
                 result = encode_audio(e,
@@ -602,8 +650,8 @@ class Project:
                 # save audio file to episode class
                 if not result:
                     print("Fatal error encoding audio")
-                    exit(1)  
-                    
+                    exit(1)
+
                 e.aud_enc = result
                 # Set the track to 0 for the new file
                 e.aud_track = 0
@@ -644,6 +692,11 @@ class Project:
         print(f"We are off by {percent_off*100}% and our goal is {thresh*100*-1}")
         return percent_off   
      
+    def _on_target(self) -> bool:
+        """Did the last pass land in the threshhold, on the undersized side?"""
+        thresh = constants.TWO_PASS_THRESHHOLD if self.two_pass else constants.THRESHHOLD
+        return -thresh < self.last_percent_off <= 0
+
     # Intended to be run again and again in the state machine until the project threshhold is reached    
     def approach_threshhold(self, crf_hint=None) -> bool:
         # TODO: probably change all this logic to a state machine so nothing falls through the gaps
@@ -653,7 +706,7 @@ class Project:
         vid_aim = self.TARGET_SIZE * (1 - thresh / 2) - self.total_audio_size
         if not self.last_percent_off:
             print("Haven't completed the first run")
-        elif self.last_percent_off <= 0 and self.last_percent_off > (thresh * -1):
+        elif self._on_target():
             print("We've hit our size threshhold")
             return True
         elif self.two_pass:
@@ -664,7 +717,9 @@ class Project:
         elif crf_hint and not self.last_attempted_crf :
             print(f"We got a hint on where to start, beginning with crf {crf_hint}")
             self.current_crf = crf_hint
-        elif self.fine_tune_model.r_squared and self.last_percent_off <= .20: # if we are over 20% error don't bother
+        # If we are over 20% error either way, or bigger crfs don't look smaller, don't bother
+        elif (self.fine_tune_model.r_squared and abs(self.last_percent_off) <= .20
+                and self.fine_tune_model.params[0] < 0):
             # If we've fitted our fine tuning function
             # PS, This is written knowing it's taking into account the total file bitrate and not just
             # the video stream, this is okay as we're using a simple linear function to fine-tune
@@ -675,7 +730,7 @@ class Project:
             target_bitrate_w_threshhold = target_bitrate * (1 - constants.THRESHHOLD_TARGET)
             self.current_crf = self.fine_tune_model.crf_given_bitrate(target_bitrate_w_threshhold)
             print(f"We're aiming for a bitrate between {target_bitrate_w_threshhold} and {target_bitrate} ({constants.THRESHHOLD * 100}% within target).\nOur fine tuning model estimates a crf of {self.current_crf}")
-        elif not self.fine_tune_model.r_squared or self.last_percent_off > .1: # inverse of above
+        else:
             print("We're going to use the naiive method to creep up on our target this pass")
             increment = .25  # 25% of our error for linear model
             if self.last_percent_off > constants.THRESHHOLD or self.last_percent_off > 0:
@@ -686,6 +741,8 @@ class Project:
                 # we also don't want to overshoot, so we limit the floor of the undersizing step
                 percent_to_change = abs(self.last_percent_off) * increment
                 percent_to_change = max(percent_to_change, .005) # .5% floor for now
+                # Undersizing can never step more than this, so hold oversizing to the same
+                percent_to_change = min(percent_to_change, increment)
                 self.current_crf = self.last_attempted_crf * (1+percent_to_change)
                 print(f"We were over by {self.last_percent_off*100}%, adjusting by {percent_to_change*100}%")
             elif self.last_percent_off < (constants.THRESHHOLD * -1):
@@ -723,17 +780,15 @@ class Project:
         # identical to what actually ran.
         if not self.two_pass:
             self.current_crf = self._snap_crf(self.current_crf)
-        if not self.two_pass and self.profile.video_codec == "hevc_nvenc" and self.last_attempted_crf is not None:
-            prev_q = self._snap_crf(self.last_attempted_crf)
-            print(f"Checking for CQ stall between {prev_q} and {self.current_crf}")
-            if self.current_crf == prev_q:
-                if self.last_percent_off is not None and self.last_percent_off <= 0:
-                    # Undersized and can't tighten further without re-encoding the same thing.
-                    print(f"Stalled at CQ {prev_q} (undersized by {self.last_percent_off*100:.2f}%). Accepting as final.")
-                    return True
-                # Oversized stall: force one quantum step up (higher CQ -> smaller file).
-                self.current_crf = prev_q + constants.NVENC_CQ_STEP
-                print(f"Stalled at CQ {prev_q} while oversized; bumping to {self.current_crf}")
+            if self.crf_results:
+                self.current_crf = self._bracket_crf(self.current_crf)
+                # Only ever handed back the crf we just ran if nothing better is left to try
+                if self.current_crf == self.last_attempted_crf:
+                    if self.last_percent_off <= 0:
+                        print(f"Stalled at CRF {self.current_crf} (undersized by {self.last_percent_off*100:.2f}%). Accepting as final.")
+                        return True
+                    print(f"Still oversized at the maximum CRF of {self.current_crf}, this project can't fit the disc")
+                    exit(1)
 
         print(f"Encoding the project with {self._rate_str(self.current_crf)}, last attempted was {self.last_attempted_crf}")
         self.encode_episodes(self.eps_to_process, self.current_crf)
@@ -744,6 +799,7 @@ class Project:
             # check_size_threshhold sets self.total_project_size, we can use it to calculate the data for our fine-tuner
             project_bitrate = (self.total_project_size * 8) / self.total_duration # we want this in bits/s
             self.fine_tune_model.add_data_point(self.last_attempted_crf, project_bitrate)
+            self.crf_results[self.last_attempted_crf] = self.last_percent_off
         return False
         # We're all set to loop another time
 
@@ -770,10 +826,11 @@ class Project:
                 e.final = None # We've re-encoded so we'll need to re-finalize
             if not e.final:
                 self.finalize_episode(e)
-                # if everything went well, this is where we can remove the episode from the list
-                episode_list.pop(0)
-                current_idx += 1
-                self.save()
+            # if everything went well, this is where we can remove the episode from the list.
+            # When resuming it may have already been finalized, it's still done with.
+            episode_list.pop(0)
+            current_idx += 1
+            self.save()
                 
 
     # The project state machine
@@ -816,9 +873,15 @@ class Project:
                 continue
             elif self.project_state is self.state.PROCESSING:
                 self.ui.update_status("Beginning video encoding...")
+                passes = 0
                 while (not self.approach_threshhold(crf_hint)):
                     self.num_iterations += 1
+                    passes += 1
                     self.save()
+                    if passes >= constants.MAX_PASSES and not self._on_target():
+                        print(f"Still off by {self.last_percent_off*100:.2f}% after {passes} passes, stopping here.")
+                        print("The last pass is in the output directory. Run the project again to keep trying.")
+                        exit(1)
                 self.project_state = self.state.DONE
                 self.save()
                 continue

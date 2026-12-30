@@ -25,7 +25,7 @@ if __name__ == "__main__":
                 proj = build_project_from_yaml(config_path, ui_manager=ui)
                 if crf_hint is not None:
                     print(f"Recieved CRF hint of {crf_hint} from CLI")
-                    proj.process_project(crf_hint=int(crf_hint))
+                    proj.process_project(crf_hint=float(crf_hint))
                 else:
                     proj.process_project()
             except KeyboardInterrupt:

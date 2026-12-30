@@ -41,6 +41,12 @@ from episode import Episode
 from project import Project
 
 
+PROJECT_KEYS = {
+    "work_dir", "output_dir", "fonts_dir", "profile", "hdr", "hardsub",
+    "encode_aud", "target_size", "cropstring", "scalestring", "videotune",
+}
+
+
 def _resolve_profile(name):
     profile = getattr(constants, name, None)
     if profile is None:
@@ -72,6 +78,10 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     proj_cfg = config.get("project")
     if not proj_cfg:
         raise ValueError(f"{yaml_path}: missing required 'project' section")
+
+    unknown = set(proj_cfg) - PROJECT_KEYS
+    if unknown:
+        raise ValueError(f"{yaml_path}: 'project' has unknown keys: {sorted(unknown)}")
 
     episodes_cfg = config.get("episodes") or []
     if not isinstance(episodes_cfg, list):

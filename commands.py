@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 import constants
@@ -12,11 +13,33 @@ def _run(command, ui_manager: UIManager, episode_duration_ms: float = 0) -> int:
     handler = FFmpegOutputHandler(ui_manager, episode_duration_ms=episode_duration_ms)
     return handler.run_command(str_command, shell=False)
 
+def _run_mkvtool(command, ui_manager: UIManager) -> int:
+    """Run an MKVToolNix command. Those exit 1 for "finished, with warnings",
+    so report that as success and leave 2+ as failure."""
+    result = _run(command, ui_manager)
+    if result == 1:
+        print(f"{command[0]} finished with warnings, continuing")
+        return 0
+    return result
+
+def _escape_filter_path(path) -> str:
+    """Escape a path for use as an option value inside an ffmpeg filtergraph.
+
+    ffmpeg unescapes twice: once for the filter's option list, then once for
+    the filtergraph itself. https://ffmpeg.org/ffmpeg-filters.html#Notes-on-filtergraph-escaping
+    """
+    option = re.sub(r"([\\':])", r"\\\1", path.absolute().as_posix())
+    return re.sub(r"([\\'\[\],;])", r"\\\1", option)
+
+def _safe_filename(name: str) -> str:
+    """Replace characters that Windows doesn't allow in filenames."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+
 def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
     filename = "aud" + str(episode.ep_num) + ".mkv"
     
     command = ["ffmpeg", "-y",
-               "-v", "quiet",
+               "-v", "error",
                #"-hide_banner",
                "-stats",
                "-i", episode.aud_src.absolute(), 
@@ -35,7 +58,7 @@ def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> None:
     command = ["mkvpropedit",
                (out_path / filename).absolute(),
                "--add-track-statistics-tags"]
-    if _run(command, ui_manager) != 0:
+    if _run_mkvtool(command, ui_manager) != 0:
         return None
     return out_path / filename
 
@@ -43,7 +66,7 @@ def extract_elementary_dts_audio(episode, out_path, profile, ui_manager: UIManag
     filename = "aud" + str(episode.ep_num) + ".dts"
     
     command = ["ffmpeg", "-y",     
-               "-v", "quiet",
+               "-v", "error",
                "-stats",
                "-i", episode.aud_src.absolute(),
                "-map", "a:" + str(episode.aud_track),
@@ -103,9 +126,12 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
                          "-bufsize", "160M",
                          "-tier", "high",
                          "-lookahead_level", "3"]
+        # libplacebo (HDR -> SDR below) needs a vulkan device to upload to
+        hwinit = ["-init_hw_device", gpustring] if episode.hdr and not keephdr else []
         command = ["ffmpeg", "-y",
-                "-v", "quiet",
+                "-v", "error",
                 "-hide_banner",
+                *hwinit,
                 "-stats",
                 "-i", episode.vid_src.absolute(),
                 "-c:v", profile.video_codec,
@@ -124,7 +150,7 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
                     (out_path / filename).absolute()]
     else:
         command = ["ffmpeg", "-y",
-                "-v", "quiet",
+                "-v", "error",
                 "-hide_banner",
                 "-init_hw_device", gpustring,
                 "-stats",
@@ -161,18 +187,9 @@ def encode_video(episode, out_path, profile, crf, hardsub_all, fontsdir, ui_mana
         else:
             print("Adding local hardsub")
             sub_source = episode.hardsub_enc
-        subpath = sub_source.absolute()
-        fontpath = fontsdir.absolute()
-        if os.name == "nt":
-            print("Running in windows, fixing paths for the ffmpeg hardsub filter")
-            # stupid hack we have to do in order to double escape our windows path for the subtitles filter
-            # https://trac.ffmpeg.org/ticket/3334
-            # https://superuser.com/questions/1247197/ffmpeg-absolute-path-error
-            # to get it to work with subprocess I need to convert it to a posix style path and strip off C:
-            # ALSO, special characters like [ in the filename will break it too. Pain in the ass
-            subpath = sub_source.absolute().as_posix()[2:]
-            fontpath = fontsdir.absolute().as_posix()[2:]
-        vid_filter_string += f"subtitles=filename={str(subpath)}:fontsdir={str(fontpath)},"
+        subpath = _escape_filter_path(sub_source)
+        fontpath = _escape_filter_path(fontsdir)
+        vid_filter_string += f"subtitles=filename={subpath}:fontsdir={fontpath},"
 
     if episode.hdr and not keephdr:
         print("HDR detected, using libplacebo to convert to SDR")
@@ -242,7 +259,7 @@ def mkv_extract(infile, content, output_path, track_ids, track_names, ui_manager
     # print(command)
     # exit()
     
-    result = _run(command, ui_manager)
+    result = _run_mkvtool(command, ui_manager)
     if result != 0:
         print(f"non-zero retcode for extract: {result}")
         exit(result)
@@ -265,7 +282,7 @@ def extract_sub_track(src, track, out_path, filename, ui_manager: UIManager, con
         codec = "copy"
     outfile = out_path / filename
     command = ["ffmpeg", "-y",
-               "-v", "quiet",
+               "-v", "error",
                "-stats",
                "-i", src.absolute(),
                "-map", "0:s:" + str(track),
@@ -284,7 +301,7 @@ def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> N
         ep_num_str = "{:02d}".format(int(episode.ep_num))
     else:
         ep_num_str = str(episode.ep_num)
-    outfile = out_path / (ep_num_str + " - " + episode.ep_name + ".mkv")
+    outfile = out_path / (ep_num_str + " - " + _safe_filename(episode.ep_name) + ".mkv")
     
     #aud_track = episode.audio_info.audio_tracks[episode.aud_track].streamorder
     # aud_track = episode.audio_info.audio_tracks[episode.aud_track].stream_identifier
@@ -321,11 +338,12 @@ def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> N
     track_order = ["--track-order", f"0:0,1:{aud_track}"]
     # If we aren't hardsubbing the episode (either project-wide via
     # hardsub_global or per-episode via hardsub_enc), include the sub track.
-    if not (hardsub_global and episode.sub_enc) or episode.hardsub_enc:
+    # Episodes without any subtitles have no sub_enc at all.
+    if episode.sub_enc and (not hardsub_global or episode.hardsub_enc):
         sub_track = str(episode.get_sub_tracknum_absolute())
         command = command + ["--no-video", "--no-audio", "--no-chapters", "--no-track-tags", "--no-global-tags","--no-attachments"]
         command = command + ["--subtitle-tracks", sub_track]
-        command = command + ["--language", "0:eng"]
+        command = command + ["--language", f"{sub_track}:eng"]
         command = command + ["--track-name", f"{sub_track}:"]
         command = command + ["--default-track-flag", sub_track]
         command = command + ["(", episode.sub_enc.absolute(), ")"]
@@ -338,7 +356,7 @@ def mux_mkv(episode, out_path, ui_manager: UIManager, hardsub_global=False) -> N
     # print(command)
     # exit()
     
-    result = _run(command, ui_manager)
+    result = _run_mkvtool(command, ui_manager)
     if result != 0:
         print(f"non-zero retcode for mux: {result}")
         exit(result)

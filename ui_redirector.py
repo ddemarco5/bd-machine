@@ -94,14 +94,19 @@ class FFmpegOutputHandler:
     def run_command(self, command: list, shell: bool = False, **kwargs) -> int:
         """Run `command`, stream output to UI, return exit code.
 
-        On KeyboardInterrupt the child process is terminated (and killed if
-        it doesn't exit promptly) before the exception propagates.
+        If anything interrupts us (Ctrl-C included) the child process is
+        terminated (and killed if it doesn't exit promptly) before the
+        exception propagates.
         """
         proc = subprocess.Popen(
             command,
+            # ffmpeg reads single-key commands from an inherited stdin; a stray
+            # 'q' would end the encode early and still exit 0.
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            universal_newlines=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
             shell=shell,
             **kwargs,
@@ -123,7 +128,7 @@ class FFmpegOutputHandler:
             if buf:
                 self._handle_line(''.join(buf).rstrip())
             return proc.wait()
-        except KeyboardInterrupt:
+        except BaseException:
             proc.terminate()
             try:
                 proc.wait(timeout=30)

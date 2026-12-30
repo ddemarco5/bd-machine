@@ -8,7 +8,7 @@ class Episode:
         
         # General bookkeeping info
         self.ep_num = ep_num
-        self.ep_name = name
+        self.ep_name = str(name) if name else f"Episode {ep_num}"
         self.media_info = None
         self.hdr = False
         
