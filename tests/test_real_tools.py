@@ -317,13 +317,14 @@ files: [{name: Movie, vid_src: late.mkv, aud_lang: en}]
     assert output.delay_relative_to_video == pytest.approx(480, abs=25) # AAC starts slightly early
 
 
-def burn_into_hdr(clips, subs, **settings):
-    """Encode a black HDR video with `subs` burned in."""
+def burn_into_hdr(clips, subs, source=None, **settings):
+    """Encode `source`, a black HDR video, with `subs` burned in."""
+    source = source or clips / "black_hdr.mkv"
     if not works("-c:v", "hevc_nvenc") or not works("-init_hw_device", "vulkan=vk0"):
         pytest.skip("needs hevc_nvenc and vulkan")
     Path("show.yaml").write_text(f"""
 project: {{work_dir: work, output_dir: out, fonts_dir: fonts, profile: UBP_X700}}
-files: [{{name: Movie, vid_src: "{(clips / 'black_hdr.mkv').as_posix()}", hardsub_src: "{subs.as_posix()}"}}]
+files: [{{name: Movie, vid_src: "{source.as_posix()}", hardsub_src: "{subs.as_posix()}"}}]
 """, encoding="utf-8")
     proj = build_project_from_yaml("show.yaml", ui_manager=PlainUI())
     for name, value in settings.items():
@@ -351,6 +352,26 @@ def test_burned_in_white_is_200_nits_in_hdr(clips, image_subs, subs, end, scales
     for name in ("frame_count", "frame_rate", "bit_depth", "matrix_coefficients", "transfer_characteristics",
                   "mastering_display_luminance", "maximum_content_light_level"):
         assert getattr(info, name) == getattr(source, name), name
+
+
+# None of these have an HDR format in MediaInfo. The last one is how TV channels send HLG
+@pytest.mark.parametrize("source_params, transfer, white", [
+    ("transfer=smpte2084", "PQ", 573),
+    ("transfer=arib-std-b67", "HLG", 721), # 75%, from ITU-R BT.2408
+    ("transfer=bt2020-10:atc-sei=18:pic-struct=0", "HLG", 721),
+])
+@pytest.mark.parametrize("subs", ["forced.ass", "images/subs.sup"])
+def test_hdr_without_a_format(clips, image_subs, source_params, transfer, white, subs):
+    ffmpeg("-f", "lavfi", "-i", "color=black:size=640x360:rate=24:duration=2,format=yuv420p10le",
+           "-f", "lavfi", "-i", "sine=duration=2", "-metadata:s:a:0", "language=eng", "-c:a", "ac3", "-c:v", "libx265", "-x265-params",
+           f"log-level=none:colorprim=bt2020:colormatrix=bt2020nc:{source_params}", "source.mkv")
+    source = Path("source.mkv").absolute()
+    assert MediaInfo.parse(source).video_tracks[0].hdr_format is None
+    for hdr, expected, level in ((True, transfer, white), (False, "BT.709", 940)):
+        Path("show.pkl").unlink(missing_ok=True)
+        video = burn_into_hdr(clips, clips / subs, source, hdr=hdr)
+        assert MediaInfo.parse(video).video_tracks[0].transfer_characteristics == expected
+        assert brightest(video, 1.5) == pytest.approx(level, abs=25)
 
 
 # ffmpeg treats the colors differently for each of these, which shouldn't affect HDR

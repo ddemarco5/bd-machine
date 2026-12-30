@@ -202,14 +202,15 @@ HDR_SIDE_DATA = ("MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL", "DYNAMIC_H
 # Only used for the files made by extract_image_subs, so it tells them apart from text
 IMAGE_SUBS_SUFFIX = ".mks"
 
-def _subs_to_hdr(alpha_mode) -> str:
-    """Filters that convert drawn subtitles (in RGB) from SDR to HDR10.
+def _subs_to_hdr(file, alpha_mode) -> str:
+    """Filters that convert drawn subtitles (in RGB) from SDR to the kind of HDR that `file` uses.
 
     This makes white 203 nits, which is what HDR video uses for white text and graphics
     (ITU-R BT.2408). libplacebo's inverse_tonemapping would stretch it to 10,000 nits.
     """
+    transfer = "arib-std-b67" if file.source_hlg else "smpte2084"
     return (f"setparams=range=full:color_primaries=bt709:color_trc=bt709:colorspace=gbr:alpha_mode={alpha_mode},"
-            "libplacebo=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:range=limited"
+            f"libplacebo=colorspace=bt2020nc:color_primaries=bt2020:color_trc={transfer}:range=limited"
             ":alpha_mode=straight:format=yuva420p10le")
 
 def _hdr_text_subs_graph(file, filters, subtitles) -> str:
@@ -231,7 +232,7 @@ def _hdr_text_subs_graph(file, filters, subtitles) -> str:
         f"[copy2]negate,{subtitles},extractplanes=g[on_white_g]",
         "[on_black]extractplanes=g[on_black_g]",
         "[on_white_g][on_black_g]lut2=c0='255-max(x-y,0)'[alpha]",
-        f"[color][alpha]alphamerge,{_subs_to_hdr('premultiplied')}[subs]",
+        f"[color][alpha]alphamerge,{_subs_to_hdr(file, 'premultiplied')}[subs]",
         "[video][subs]overlay=format=yuv420p10[out]"])
 
 def _image_subs_graph(file, profile, filters, hdr) -> str:
@@ -240,7 +241,7 @@ def _image_subs_graph(file, profile, filters, hdr) -> str:
     # The overlay's "auto" format would lower 10-bit video to 8-bit
     subs_format, overlay_format = ("yuva420p10le", "yuv420p10") if profile.is_10_bit else ("yuva420p", "yuv420")
     matrix = "bt709" if file.resolution[1] > 576 else "bt601"
-    convert = f",format=gbrap,{_subs_to_hdr('straight')}" if hdr else f":out_color_matrix={matrix},format={subs_format}"
+    convert = f",format=gbrap,{_subs_to_hdr(file, 'straight')}" if hdr else f":out_color_matrix={matrix},format={subs_format}"
     return ";".join([
         f"[0:v:{file.vid_track}]{','.join(filters) or 'null'},split[video][copy]",
         # The subtitles have to fit in the final picture, and one frame is enough to know its size
@@ -270,7 +271,7 @@ def encode_video(file, out_path, profile, crf, hardsub, fontsdir, ui_manager: UI
     elif profile.video_codec == "libx265":
         # TODO: these levels are hardcoded for 5.1, put some logic in to adjust accordingly
         level = ["-x265-params", f"level-idc={profile.video_level}:vbv-bufsize=160000:vbv-maxrate=160000"]
-        if keephdr:
+        if hdr and not file.source_hlg: # it's made for PQ
             level[-1] = level[-1] + ":hdr-opt=1"
     else:
         raise PipelineError(f"Don't know how to set the level for encoder '{profile.video_codec}'")

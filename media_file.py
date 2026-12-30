@@ -28,8 +28,9 @@ class MediaFile:
     """One video of the project, such as a movie or an episode, and everything that
     goes with it."""
 
-    # Projects saved before this option existed don't have it
+    # Projects saved before these existed don't have them
     hardsub = None
+    source_hlg = False
 
     def __init__(self, vid_src, name, ep_num=None, source=0, hdr=None, hardsub=None, aud_src=None, hardsub_src = None, hardsub_track = None, sub_src=-1, sub_track=None, aud_track=0, aud_lang=None, sub_lang=None):
         
@@ -47,6 +48,8 @@ class MediaFile:
         self.hardsub = hardsub
         # Is the source HDR? Set by Project.scan_files
         self.source_hdr = False
+        # Does its HDR use HLG, instead of the PQ that HDR10 and Dolby Vision use?
+        self.source_hlg = False
         # Width and height of the source, set by Project.scan_files
         self.resolution = None
         

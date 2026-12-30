@@ -20,7 +20,7 @@ def option(command, name):
 
 
 def encode(tools, profile=constants.UBP_X700, crf=20, hardsub=False, file=(), **settings):
-    file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, source_hdr=False, resolution=(1920, 1080),
+    file = SimpleNamespace(**dict(title="01 - Pilot", number=1, vid_src=Path("video.mkv"), vid_track=0, duration_src=1000.0, source_hdr=False, source_hlg=False, resolution=(1920, 1080),
                                 interlaced=False, framerate=None, sub_enc=None, hardsub_enc=None) | dict(file))
     settings = dict(cropstring=None, scalestring=None, videotune=None, keephdr=False, two_pass=False) | settings
     out = commands.encode_video(file, Path("work"), profile, crf, hardsub, Path("fonts"), MagicMock(), **settings)
@@ -129,6 +129,20 @@ def test_keeping_hdr_does_not_tonemap(tools):
     assert "-init_hw_device" not in command
 
 
+@pytest.mark.parametrize("subs", [None, "forced.ass", "hsub1.mks"])
+@pytest.mark.parametrize("profile", [constants.UBP_X700, X265])
+def test_keeping_hdr_does_not_affect_sdr_sources(tools, profile, subs):
+    """It says what to do with HDR sources, not that this is one."""
+    file = {"source_hdr": False, "hardsub_enc": subs and Path(subs)}
+    assert encode(tools, profile, file=file, keephdr=True) == encode(tools, profile, file=file, keephdr=False)
+
+
+@pytest.mark.parametrize("source_hdr, keephdr", [(True, True), (False, True), (True, False)])
+def test_x265_only_optimizes_for_hdr_when_the_output_is(tools, source_hdr, keephdr):
+    params = option(encode(tools, X265, file={"source_hdr": source_hdr}, keephdr=keephdr), "-x265-params")
+    assert ("hdr-opt=1" in params) == (source_hdr and keephdr)
+
+
 @pytest.mark.parametrize("subs", ["forced.ass", "hsub1.mks"])
 @pytest.mark.parametrize("source_hdr, keephdr", [(True, True), (False, True), (True, False)])
 def test_only_subtitles_in_hdr_video_are_converted_to_hdr(tools, subs, source_hdr, keephdr):
@@ -138,6 +152,14 @@ def test_only_subtitles_in_hdr_video_are_converted_to_hdr(tools, subs, source_hd
     if converted:
         assert "crop=1920:800" in option(command, "-filter_complex")
         assert command.index("-init_hw_device") < command.index("-i")
+
+
+@pytest.mark.parametrize("subs", ["forced.ass", "hsub1.mks"])
+def test_subtitles_in_hlg_video_are_converted_to_hlg(tools, subs):
+    command = encode(tools, X265, file={"source_hdr": True, "source_hlg": True, "hardsub_enc": Path(subs)}, keephdr=True)
+    graph = option(command, "-filter_complex")
+    assert "color_trc=arib-std-b67" in graph and "smpte2084" not in graph
+    assert "hdr-opt" not in option(command, "-x265-params")
 
 
 def test_filters_are_joined_in_order(tools):

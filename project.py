@@ -385,9 +385,13 @@ class Project:
             # Mark up extra flags, like interlacing and framerate
             video_info = file.media_info.video_tracks[0]
             file.resolution = (video_info.width, video_info.height)
-            if video_info.hdr_format is not None:
-                print("Detected an HDR file")
+            # Plain HLG doesn't have an HDR format, and neither does PQ without details about the screen it was
+            # made on. This can list more than one, such as "HLG / BT.2020 (10-bit)"
+            transfer = video_info.transfer_characteristics or ""
+            if video_info.hdr_format is not None or "PQ" in transfer or "HLG" in transfer:
+                print(f"Detected an HDR file: {video_info.hdr_format or transfer}")
                 file.source_hdr = True
+                file.source_hlg = "HLG" in transfer
             if video_info.scan_type and (video_info.scan_type == "Interlaced"):
                 print("This video source is interlaced, adding tag")
                 file.interlaced = True

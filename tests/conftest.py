@@ -23,7 +23,7 @@ def text(format="UTF-8", codec_id="S_TEXT/UTF8", language=None):
 
 
 def media_info(audio_tracks=None, text_tracks=(), attachments=None, bit_rate=5_000_000, file_size=1000, **video):
-    video = {"duration": 60_000, "hdr_format": None, "hdr_format_profile": None, "scan_type": None,
+    video = {"duration": 60_000, "hdr_format": None, "hdr_format_profile": None, "transfer_characteristics": None, "scan_type": None,
              "framerate_num": None, "framerate_den": None, "bit_rate": bit_rate, "width": 1920, "height": 1080} | video
     return SimpleNamespace(
         tracks=[SimpleNamespace(attachments=attachments, file_size=file_size)],

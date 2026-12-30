@@ -118,6 +118,23 @@ def test_video_flags(make_project, media):
     assert file.source_hdr and file.interlaced and file.framerate == "24000/1001"
 
 
+@pytest.mark.parametrize("hdr_format, transfer, hdr, hlg", [
+    (None, None, False, False),
+    (None, "BT.709", False, False),
+    (None, "BT.2020 (10-bit)", False, False), # a wide range of colors, but not of brightness
+    ("SMPTE ST 2086", "PQ", True, False),
+    (None, "PQ", True, False),
+    (None, "HLG", True, True),
+    (None, "HLG / BT.2020 (10-bit)", True, True),
+    ("Dolby Vision", "HLG", True, True), # profile 8.4
+    ("Dolby Vision", None, True, False),
+])
+def test_hdr_is_detected_from_the_source(make_project, media, hdr_format, transfer, hdr, hlg):
+    media["video.mkv"] = media_info(hdr_format=hdr_format, transfer_characteristics=transfer)
+    file = scanned(make_project())
+    assert (file.source_hdr, file.source_hlg) == (hdr, hlg)
+
+
 def dolby_vision(profile):
     return media_info(hdr_format="Dolby Vision", hdr_format_profile=profile)
 
