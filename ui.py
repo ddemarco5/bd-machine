@@ -331,18 +331,6 @@ class UIManager:
             self._history.extend(values)
             self._refresh_panel()
 
-    def refresh(self):
-        with self._lock:
-            self._refresh_panel()
-
-    def clear_scrollback(self):
-        with self._lock:
-            if not self._running:
-                return
-            for r in range(self._scroll_bot_row() + 1):
-                self._write(self.term.move_xy(0, r) + self.term.clear_eol)
-            self._park_cursor()
-
     # ---- internal -----------------------------------------------------
 
     def _write(self, s: str):

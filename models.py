@@ -1,5 +1,4 @@
 import warnings
-from enum import Enum
 import numpy as np
 from scipy.optimize import curve_fit, root_scalar
 from scipy.optimize import OptimizeWarning
@@ -47,13 +46,15 @@ def fit_linear_function(x_data, y_data):
     print(f"r^2: {r}")
     return params[0],params[1],r
 
-class ModelType(Enum):
+# The functions a Model can fit. Not an Enum, as functions can't be Enum members,
+# and saved projects refer to these functions by name.
+class ModelType:
     LINEAR = linear_function
     POWER = power_function
 
 
 class Model:
-    def __init__(self, type: ModelType, maxsize=None):
+    def __init__(self, type, maxsize=None):
         self.modeltype = type
         self.maxsize = maxsize
         self.crf_data = np.array([])
@@ -71,11 +72,8 @@ class Model:
         self.crf_data = np.append(self.crf_data, crf)
         self.bitrate_data = np.append(self.bitrate_data, bitrate)
         # re-fit our curve and re-calculate r^2
-        # A line through 2 points is a perfect (exact) fit and still gives a
-        # useful trajectory, so we allow linear fits from >= 2 points. The
-        # OptimizeWarning about undefined covariance in that degenerate case
-        # is suppressed inside _safe_curve_fit. Power is noisier so we wait
-        # for >= 4 points before fitting.
+        # A line through 2 points is always an exact fit, so wait for a 3rd before
+        # trusting it. Power is noisier so we wait for >= 4 points before fitting.
         if (self.modeltype is ModelType.LINEAR) and (len(self.crf_data) >= 3):
             print("Enough data to fit linear model")
             try:

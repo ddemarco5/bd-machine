@@ -29,7 +29,6 @@ class Episode:
         
         # video track usage identifier
         self.vid_track = 0
-        self.video_info = None
         # audio track usage identifier
         self.aud_track = aud_track
         self.audio_info = None
@@ -65,7 +64,6 @@ class Episode:
         # Only populated when this episode is locally hardsubbed
         # (i.e. hardsub_src is set but the project is not in hardsub_all mode).
         self.hardsub_enc = None
-        self.streamsize_enc = None
         
         # Have we finished processing
         self.final = None

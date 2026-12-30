@@ -7,9 +7,6 @@ import sys
 import re
 import threading
 import subprocess
-from queue import Queue, Empty
-from typing import Optional, Callable
-from io import StringIO
 
 
 class PrintRedirector:
@@ -18,9 +15,8 @@ class PrintRedirector:
     Implements file-like interface for compatibility.
     """
 
-    def __init__(self, ui_manager, tee_to_original: bool = False):
+    def __init__(self, ui_manager):
         self.ui = ui_manager
-        self.tee = tee_to_original
         self._original_stdout = sys.stdout
         self._original_stderr = sys.stderr
         self._buffer = ""
@@ -48,19 +44,12 @@ class PrintRedirector:
                 line, self._buffer = self._buffer.split('\n', 1)
                 self._output_line(line)
 
-        # If tee is enabled, also write to original
-        if self.tee:
-            self._original_stdout.write(text)
-
     def flush(self):
         """Flush the buffer."""
         with self._lock:
             if self._buffer:
                 self._output_line(self._buffer)
                 self._buffer = ""
-
-        if self.tee:
-            self._original_stdout.flush()
 
     def _output_line(self, line: str):
         """Send a completed line to the UI."""
@@ -86,10 +75,6 @@ class FFmpegOutputHandler:
     def __init__(self, ui_manager, episode_duration_ms: float = 0):
         self.ui = ui_manager
         self.episode_duration_ms = episode_duration_ms
-        self._status_callback: Optional[Callable[[str], None]] = None
-
-    def set_status_callback(self, callback: Callable[[str], None]):
-        self._status_callback = callback
 
     def run_command(self, command: list, shell: bool = False, **kwargs) -> int:
         """Run `command`, stream output to UI, return exit code.
@@ -175,10 +160,7 @@ class FFmpegOutputHandler:
         for (fmt, key), bg in zip(self._COLS, self._COL_BG):
             cell = " " + fmt.format(s.get(key, '-')) + " "
             cells.append(term.on_color(bg)(cell))
-        status = "".join(cells)
-        self.ui.update_ffmpeg_status(status)
-        if self._status_callback:
-            self._status_callback(status)
+        self.ui.update_ffmpeg_status("".join(cells))
 
     @staticmethod
     def _parse_time(t: str) -> float:
@@ -188,26 +170,3 @@ class FFmpegOutputHandler:
             return (int(h) * 3600 + int(m) * 60 + float(s)) * 1000
         except (ValueError, AttributeError):
             return 0.0
-
-
-class OutputTee:
-    """
-    Tees output to multiple destinations.
-    Useful for sending output to both UI and a log file.
-    """
-
-    def __init__(self, *destinations):
-        self.destinations = destinations
-
-    def write(self, text: str):
-        for dest in self.destinations:
-            if hasattr(dest, 'write'):
-                dest.write(text)
-
-    def flush(self):
-        for dest in self.destinations:
-            if hasattr(dest, 'flush'):
-                dest.flush()
-
-    def isatty(self):
-        return False

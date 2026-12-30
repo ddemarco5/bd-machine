@@ -105,7 +105,7 @@ def build_project_from_yaml(yaml_path, ui_manager=None):
     if not isinstance(sources_cfg, list):
         raise PipelineError(f"{yaml_path}: 'sources' must be a list")
 
-    # --- Project-level setup (mirrors setup_and_run_project) ---
+    # --- Project-level setup ---
     # Use the YAML filename (without extension) as the project name.
     name = yaml_path.stem
     proj = Project.load_or_build(name, ui_manager=ui_manager)

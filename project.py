@@ -1,6 +1,5 @@
 import math
 import os
-import sys
 import pickle
 from pymediainfo import MediaInfo
 
@@ -9,7 +8,7 @@ from pathlib import Path
 import numpy
 from scipy.optimize import root_scalar
 
-from enum import Enum, auto
+from enum import Enum
 
 import constants
 from commands import *
@@ -17,18 +16,18 @@ from episode import Episode
 from errors import PipelineError
 from models import Model,ModelType
 from source import Source
-from ui import UIManager
 
 
 class Project:
     class state(Enum):
-        NEW = auto()
-        SCANNING = auto()
-        AUDIO = auto()
-        SUBS = auto()
-        PROFILE = auto()
-        PROCESSING = auto()
-        DONE = auto()
+        # Saved projects store these numbers, so don't change or reuse them
+        NEW = 1
+        AUDIO = 3
+        SUBS = 4
+        PROFILE = 5
+        PROCESSING = 6
+        DONE = 7
+
     def __init__(self, name="project", ui_manager=None):
         self.name = name
         self.ui = ui_manager
@@ -40,9 +39,7 @@ class Project:
         
         self.episodes = []
         self.total_duration = 0
-        self.total_sub_size = 0
         self.total_audio_size = 0
-        self.total_video_size = 0
         self.total_project_size = 0
         
         # self.profile = constants.BDP_S3700
@@ -137,21 +134,6 @@ class Project:
             raise PipelineError("Fonts directory and workspace directory cannot be identical")
         self.fonts_dir = self._ensure_dir(fontdir, "fonts")
 
-    def set_all_audio_tracks(self, tracknum):
-        print(f"Setting all audio tracks to {tracknum}")
-        for e in self.episodes:
-            # Don't set anything if we're already partially through processing
-            if e.aud_enc:
-                continue
-            e.aud_track = tracknum
-    
-    def set_all_sub_tracks(self, tracknum):
-        print(f"Setting all sub tracks to {tracknum}")
-        for e in self.episodes:
-            if e.sub_enc:
-                continue
-            e.sub_track = tracknum
-        
     def add_source(self, name=None):
         for s in self.sources:
             if s.name == name:
@@ -300,10 +282,6 @@ class Project:
         if self.ui is not None:
             self.ui.append_history(percent_off)
 
-    def reset_episodes(self):
-        for e in self.episodes:
-            e.reset()
-        
     @staticmethod
     def _resolve_stream(e: Episode, label, src, info):
         """Work out which file one of an episode's streams comes from.
@@ -516,8 +494,8 @@ class Project:
     
     # Run this to build a baseline crf dataset and write it to a file as well
     # as the episode's source object    
-    def profile_crf_curve(self, range_lo=20, range_hi=30, ep_num=1) -> None:
-        # The power curve I'm using to do coarse crf estimations doesn't converge with less than 4 points
+    def profile_crf_curve(self, range_lo=20, range_hi=30) -> None:
+        # How many points to profile. ModelType.POWER needs at least 4 to fit
         stepsize = 4
         # High crf to low crf to save time in case we're monitoring live
         crfs = numpy.linspace(range_hi, range_lo, stepsize)
@@ -595,7 +573,6 @@ class Project:
                     self.ui.update_status(f"Extracting DTS for episode {e.ep_num}")
                     e.aud_enc = extract_elementary_dts_audio(e,
                         out_path=self.workdir,
-                        profile=self.profile,
                         ui_manager=self.ui)
                     # Set the track to 0 for the new file
                     e.aud_track = 0
@@ -676,9 +653,6 @@ class Project:
             vid_actual = self.total_project_size - self.total_audio_size
             self.current_crf = self.last_attempted_crf * vid_aim / vid_actual
             print(f"Off by {self.last_percent_off*100:.3f}%, rescaling video bitrate to {self.current_crf/1e6:.3f} Mbps")
-        elif crf_hint and not self.last_attempted_crf :
-            print(f"We got a hint on where to start, beginning with crf {crf_hint}")
-            self.current_crf = crf_hint
         # If we are over 20% error either way, or bigger crfs don't look smaller, don't bother
         elif (self.fine_tune_model.r_squared and abs(self.last_percent_off) <= .20
                 and self.fine_tune_model.params[0] < 0):
@@ -695,7 +669,7 @@ class Project:
         else:
             print("We're going to use the naiive method to creep up on our target this pass")
             increment = .25  # 25% of our error for linear model
-            if self.last_percent_off > constants.THRESHHOLD or self.last_percent_off > 0:
+            if self.last_percent_off > 0:
                 # If we're oversized we need a big jump to get undersized
                 # double change to get us undersized
                 print("We're oversized")
@@ -731,7 +705,7 @@ class Project:
                 self.current_crf = crf_hint
             elif not self.last_attempted_crf:
                 self.current_crf = self.calc_target_crf()
-                print(f"First attempt at a pass, using our power cuve to estimate a crf of {self.current_crf}")
+                print(f"First attempt at a pass, using our profiled curve to estimate a crf of {self.current_crf}")
         else:
             print(f"Resuming previously stopped processing with crf of {self.current_crf}")
         

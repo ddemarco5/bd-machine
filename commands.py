@@ -77,7 +77,7 @@ def encode_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
     _run_mkvtool(command, ui_manager, f"Tagging audio for episode {episode.ep_num}")
     return out_path / filename
 
-def extract_elementary_dts_audio(episode, out_path, profile, ui_manager: UIManager) -> Path:
+def extract_elementary_dts_audio(episode, out_path, ui_manager: UIManager) -> Path:
     filename = "aud" + str(episode.ep_num) + ".dts"
     
     command = _ffmpeg_command(episode.aud_src, [

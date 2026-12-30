@@ -10,7 +10,7 @@ THRESHHOLD_TARGET = THRESHHOLD / 2 # aim smack dab in the threshhold
 # Smallest CQ increment hevc_nvenc will actually act on. Although ffmpeg stores
 # -cq as 8.8 fixed-point, the NVIDIA driver only honors the top 2 bits of the
 # fractional byte, giving an effective resolution of 0.25. Confirmed empirically
-# via binary-search test (see test.py) across multiple base CQ values.
+# via binary-search test across multiple base CQ values.
 NVENC_CQ_STEP = 0.25
 
 # Range we let the CRF/CQ search move in. 51 is the encoders' maximum, and nvenc

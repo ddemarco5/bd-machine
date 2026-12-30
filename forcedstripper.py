@@ -7,7 +7,7 @@ following surviving subtitle does not start before the forced subtitle ends.
 
 Usage:
     python forcedstripper.py FULL.srt FORCED.srt OUTPUT.srt \
-        [--window-ms 250] [--min-duration-ms 500] [--gap-ms 1]
+        [--window-ms 0] [--min-duration-ms 500] [--gap-ms 1]
 """
 
 import argparse
@@ -71,21 +71,6 @@ def prompt(msg: str, choices: str) -> str:
         print(f"  please enter one of: {', '.join(choices)}")
 
 
-def prompt_int_list(msg: str, max_n: int) -> list:
-    """Prompt for a comma-separated list of 1..max_n, or 'none'."""
-    while True:
-        ans = _ask(msg)
-        if ans in ("", "none", "n"):
-            return []
-        try:
-            picks = [int(x) for x in ans.replace(",", " ").split()]
-            if all(1 <= p <= max_n for p in picks):
-                return picks
-        except ValueError:
-            pass
-        print(f"  enter numbers 1..{max_n} separated by commas, or 'none'")
-
-
 def prompt_int(msg: str) -> int:
     while True:
         try:
@@ -123,9 +108,7 @@ def main() -> None:
     print(f"Window: {window_ms}ms  Min duration: {min_dur_ms}ms  Gap: {gap_ms}ms\n")
 
     removed_ids = set()        # id(sub) of full subs to drop
-    text_replacements = {}     # id(sub) -> new text
     n_removed = 0
-    n_text_replaced = 0
     n_timing_fixed = 0
     n_warnings = 0
 
@@ -224,14 +207,10 @@ def main() -> None:
     # --- Summary + write -----------------------------------------------------
     print("\n=== Summary ===")
     print(f"  removed:           {n_removed}")
-    print(f"  text-replaced:     {n_text_replaced}")
     print(f"  timings adjusted:  {n_timing_fixed}")
     print(f"  warnings:          {n_warnings}")
 
     out_subs = [s for s in full_subs if id(s) not in removed_ids]
-    for s in out_subs:
-        if id(s) in text_replacements:
-            s.content = text_replacements[id(s)]
     out_subs.sort(key=lambda s: s.start)
     out_subs = list(srt.sort_and_reindex(out_subs))
 
