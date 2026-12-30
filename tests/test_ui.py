@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 import threading
 
@@ -44,10 +45,51 @@ def test_stats_columns_keep_their_width(panel):
     text = manager.term.strip_seqs(manager._status_row(120))
     for expected in ("frame 145000", " 61 fps", "18397.9 kbits/s", "t= 1:40:05", "2.54x"):
         assert expected in text
-    width = manager.term.length(manager._stats_text())
+    width = manager.term.length(manager._stats_text(120))
     manager.update_encode_stats(Progress()) # nothing known yet
-    assert manager.term.length(manager._stats_text()) == width
+    assert manager.term.length(manager._stats_text(120)) == width
 
+
+@pytest.mark.parametrize("width, stats", [
+    (110, ["frame", "fps", "kbits/s", "t=", "2.54x"]),
+    (100, ["fps", "kbits/s", "t=", "2.54x"]),
+    (80, ["fps", "kbits/s", "2.54x"]),
+    (65, ["fps", "2.54x"]),
+    (51, ["2.54x"]),
+    (45, []),
+])
+def test_narrow_windows_drop_stats_to_keep_the_status(panel, width, stats):
+    manager = panel(width)
+    manager.update_encode_stats(STATS, duration_ms=1)
+    manager.update_status("Encoding video with CRF 19.75")
+    status = rows(manager, width)[1]
+    assert "Encoding video with CRF 19.75" in status
+    assert [stat for stat in ("frame", "fps", "kbits/s", "t=", "2.54x") if stat in status] == stats
+
+
+def test_a_long_status_does_not_cost_a_wide_window_its_stats(panel):
+    manager = panel(120)
+    manager.update_encode_stats(STATS)
+    manager.update_status("CRF 19.75 | Processing " + "a very long episode name " * 5)
+    assert "frame 145000" in rows(manager)[1]
+
+
+@pytest.mark.parametrize("width, episode, overall, history", [
+    (80, "0:15:00 left", "3/12, 4:15:00 left", "elapsed"),
+    (56, "0:15:00 left", "3/12, 4:15:00 left", "elapsed"),
+    (55, "0:15:00 left", "3/12", "Pass 5"),
+    (44, "0:15:00 left", "3/12", "Pass 5"),
+    (43, "%", "%", "%"),
+    (30, "%", "%", "%"),
+])
+def test_narrow_windows_shorten_the_details(panel, width, episode, overall, history):
+    manager = panel(width)
+    manager.update_pass(5)
+    manager.update_overall_progress(3, 12, later_ms=8 * 3_600_000)
+    manager.update_encode_stats(Progress(position_ms=1_800_000, speed=2.0), duration_ms=3_600_000)
+    bars = rows(manager, width)[2:]
+    assert [bar.endswith(end) for bar, end in zip(bars, (episode, overall, history))] == [True] * 3, bars
+    assert all(bar.index("]") - bar.index("[") > 10 for bar in bars)
 
 def rows(manager, width=120):
     return [manager.term.strip_seqs(row) for row in manager._panel_rows(width)]
@@ -180,12 +222,41 @@ def test_printing_before_the_panel_starts(monkeypatch, make_ui):
     assert manager._out.getvalue() == "hello\n"
 
 
-@pytest.mark.parametrize("is_terminal, expected", [(True, UIManager), (False, PlainUI)])
-def test_panel_is_only_used_in_a_terminal(monkeypatch, is_terminal, expected):
+@pytest.fixture
+def terminal(monkeypatch):
+    """Makes stdout look like a terminal."""
     out = io.StringIO()
-    out.isatty = lambda: is_terminal
+    out.isatty = lambda: True
+    out.fileno = lambda: 1
     monkeypatch.setattr(sys, "__stdout__", out)
-    assert type(create_ui()) is expected
+    monkeypatch.setattr(ui.os, "get_terminal_size", lambda _: (80, 20))
+    return out
+
+
+def test_panel_is_used_in_a_terminal(terminal):
+    assert type(create_ui()) is UIManager
+
+
+def test_plain_ui_is_used_for_files(terminal):
+    terminal.isatty = lambda: False
+    assert type(create_ui()) is PlainUI
+
+
+def test_plain_ui_is_used_for_nul(monkeypatch):
+    """Windows says that NUL is a terminal, but it doesn't have a size."""
+    with open(os.devnull, "w") as nul:
+        assert not ui._is_terminal(nul)
+        monkeypatch.setattr(sys, "__stdout__", nul)
+        assert type(create_ui()) is PlainUI
+
+
+def test_plain_ui_is_used_without_a_keyboard(terminal, monkeypatch):
+    """blessed asks the terminal about itself, which fails when stdin is NUL."""
+    def fail(self, *_, **kwargs):
+        if kwargs.get("force_styling", False) is not None:
+            raise OSError("The handle is invalid")
+    monkeypatch.setattr(ui, "Terminal", type("Terminal", (), {"__init__": fail}))
+    assert type(create_ui()) is PlainUI
 
 
 def test_plain_output_has_only_the_log(monkeypatch):

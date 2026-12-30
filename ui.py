@@ -16,6 +16,7 @@ rows live outside the scrolling region and are only rewritten on status
 or progress updates, so full-screen repaints never occur.
 """
 
+import os
 import sys
 import threading
 import time
@@ -30,7 +31,20 @@ def create_ui(run_log=None):
 
     Everything logged is also saved to `run_log`, if there is one.
     """
-    return UIManager(run_log) if sys.__stdout__.isatty() else PlainUI(run_log)
+    if _is_terminal(sys.__stdout__):
+        try:
+            return UIManager(run_log)
+        except OSError:
+            pass # there's no keyboard, blessed can't ask the terminal about itself without one
+    return PlainUI(run_log)
+
+
+def _is_terminal(stream):
+    try:
+        os.get_terminal_size(stream.fileno()) # Windows says that NUL is a terminal too
+    except OSError:
+        return False
+    return stream.isatty()
 
 
 class PlainUI:
@@ -109,7 +123,13 @@ class PlainUI:
 class UIManager(PlainUI):
     BOTTOM_ROWS = 5         # separator + status + episode bar + overall bar + history bar
     LABEL_W = 13            # fixed left-column width so bars line up
-    DETAILS_W = 24          # fixed right-column width so bars don't move as times change
+    # Fixed right-column widths, so bars don't move as times change
+    DETAILS_W = 24
+    SHORT_DETAILS_W = 12    # used when there's no room for a proper bar otherwise
+    BAR_MIN_W = 10
+    STATUS_MIN_W = 32       # stats are dropped to leave this much for the status text
+    # Which encode stats go first when there's no room: frame, position, bitrate, fps, speed
+    STATS_DROP_ORDER = (0, 3, 2, 1, 4)
     BAR_CHAR = '█'
     FILL_FG = (180, 180, 180)   # light grey for filled portion
     EMPTY_FG = (55, 55, 55)     # dim grey for unfilled portion
@@ -349,8 +369,8 @@ class UIManager(PlainUI):
         left = max(0.0, self._duration_ms - self._stats.position_ms)
         return tuple(f"{self._time(ms / self._stats.speed / 1000)} left" for ms in (left, left + self._later_ms))
 
-    def _stats_text(self):
-        """The encode stats, in fixed-width columns so they don't jitter."""
+    def _stats_text(self, w):
+        """The encode stats that fit in `w`, in fixed-width columns so they don't jitter."""
         def show(value, fmt):
             return "-" if value is None else format(value, fmt)
         p = self._stats
@@ -361,14 +381,20 @@ class UIManager(PlainUI):
             f"t={self._time(p.position_ms / 1000):>8}",
             f"{show(p.speed, '.2f'):>5}x",
         )
-        return "".join(self.term.on_color(bg)(f" {cell} ") for bg, cell in zip(self.STATS_BG, cells))
+        shown = dict(enumerate(f" {cell} " for cell in cells))
+        for i in self.STATS_DROP_ORDER:
+            if sum(map(len, shown.values())) <= w:
+                break
+            del shown[i]
+        return "".join(self.term.on_color(self.STATS_BG[i])(cell) for i, cell in shown.items())
 
     def _status_row(self, w):
         """`Status: <left text>          <encode stats right-justified>`"""
         left = self._label("Status:") + self._status
         if self._stats is None:
             return left
-        right = self._stats_text()
+        status_w = min(self.term.length(self._status), self.STATUS_MIN_W)
+        right = self._stats_text(w - self.LABEL_W - status_w - 1)
         # Use visible length (term.length ignores ANSI styling codes).
         left = self.term.truncate(left, max(0, w - self.term.length(right) - 1))
         return left + self.term.rjust(right, w - self.term.length(left))
@@ -385,22 +411,30 @@ class UIManager(PlainUI):
         """The rows of the panel, none of them wider than `w`."""
         ep_left, pass_left = self._times_left()
         elapsed = f"{self._time(self._elapsed())} elapsed"
-        # The right column. The pass only has a time left once there are episodes in it
-        ep_details = ep_left
-        ov_details = f"{self._ov_current}/{self._ov_total}"
-        if pass_left and self._pass:
-            ov_details += f", {pass_left}"
-        hist_details = f"Pass {self._pass}, {elapsed}" if self._pass else elapsed
-        details_w = max(self.DETAILS_W, len(ep_details), len(ov_details), len(hist_details))
-        # Budget per row: LABEL_W + `[` + bar_w + `] NNN%` + 2 spaces + details_w <= w
-        # `[` + `] NNN%` contributes 7 visible chars.
-        bar_w = max(10, w - self.LABEL_W - 7 - 2 - details_w)
+        episodes = f"{self._ov_current}/{self._ov_total}"
+        # The pass only has a time left once there are episodes in it
+        overall = f"{episodes}, {pass_left}" if pass_left and self._pass else episodes
+        history = f"Pass {self._pass}, {elapsed}" if self._pass else elapsed
+        # What to put to the right of each bar, from the most to the least room it needs
+        for details, details_w in (
+            ((ep_left, overall, history), self.DETAILS_W),
+            ((ep_left, episodes, f"Pass {self._pass}" if self._pass else ""), self.SHORT_DETAILS_W),
+            (("", "", ""), 0),
+        ):
+            details = [f"  {d}" if d else "" for d in details]
+            # Budget per row: LABEL_W + `[` + bar_w + `] NNN%` + 2 spaces + details_w <= w
+            # `[` + `] NNN%` contributes 7 visible chars.
+            details_w = max(details_w + 2 if details_w else 0, *map(len, details))
+            bar_w = w - self.LABEL_W - 7 - details_w
+            if bar_w >= self.BAR_MIN_W:
+                break
+        bar_w = max(self.BAR_MIN_W, bar_w)
         rows = [
             self._divider(w),
             self._status_row(w),
-            self._label(self._ep_text + ":") + self._bar(self._ep_pct, bar_w) + "  " + ep_details,
-            self._label("Overall:") + self._bar(self._overall_pct(), bar_w) + "  " + ov_details,
-            self._label("History:") + self._history_bar(bar_w) + "  " + hist_details,
+            self._label(self._ep_text + ":") + self._bar(self._ep_pct, bar_w) + details[0],
+            self._label("Overall:") + self._bar(self._overall_pct(), bar_w) + details[1],
+            self._label("History:") + self._history_bar(bar_w) + details[2],
         ]
         # A row that's too wide would wrap, and scroll or overwrite the others
         return [self.term.truncate(row, w) for row in rows]
