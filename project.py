@@ -64,8 +64,8 @@ class Project:
         self.num_iterations = 0
         self.passes_this_run = 0 # counts towards constants.MAX_PASSES
         
-        # The fine-tune linear model
-        self.fine_tune_model = Model(ModelType.LINEAR, maxsize=4)
+        # The fine-tune model, fitted to our full passes
+        self.fine_tune_model = Model(ModelType.EXPONENTIAL, maxsize=4)
 
         # Size-error history (fractional percent_off per encode pass).
         # Persisted across pause/resume so the UI History bar survives reloads.
@@ -167,9 +167,7 @@ class Project:
                 total_data_used += (bitrate/8) * (runtime_list[i]/1000)
             return (total_data_used + self.total_audio_size) - self.TARGET_SIZE
         
-        # Don't go below the crfs we profiled. The real curve gets much steeper there than
-        # our model does, so extrapolating lands wildly oversized.
-        botrange = min(min(s.model.crf_data, default=constants.CRF_MIN) for s in self.sources)
+        botrange = constants.CRF_MIN
         toprange = 40
         # bisect needs the target to fall inside the range, so handle being off either end
         if weighted_crf(botrange) <= 0:
@@ -498,7 +496,7 @@ class Project:
     # Run this to build a baseline crf dataset and write it to a file as well
     # as the episode's source object    
     def profile_crf_curve(self, range_lo=20, range_hi=30) -> None:
-        # How many points to profile. ModelType.POWER needs at least 4 to fit
+        # How many points to profile. Our model needs at least 3 to fit
         stepsize = 4
         # High crf to low crf to save time in case we're monitoring live
         crfs = numpy.linspace(range_hi, range_lo, stepsize)
@@ -656,13 +654,11 @@ class Project:
             vid_actual = self.total_project_size - self.total_audio_size
             self.current_crf = self.last_attempted_crf * vid_aim / vid_actual
             print(f"Off by {self.last_percent_off*100:.3f}%, rescaling video bitrate to {self.current_crf/1e6:.3f} Mbps")
-        # If we are over 20% error either way, or bigger crfs don't look smaller, don't bother
-        elif (self.fine_tune_model.r_squared and abs(self.last_percent_off) <= .20
-                and self.fine_tune_model.params[0] < 0):
+        # If bigger crfs don't look smaller, don't bother
+        elif self.fine_tune_model.r_squared and self.fine_tune_model.params[0] < 0:
             # If we've fitted our fine tuning function
             # PS, This is written knowing it's taking into account the total file bitrate and not just
-            # the video stream, this is okay as we're using a simple linear function to fine-tune
-            # that is capable of accounting for it
+            # the video stream, this is okay as the audio is small and we refit after every pass
             print("Using our fine-tuning function to approach the final threshhold")
             target_bitrate = (self.TARGET_SIZE * 8) / self.total_duration # we want this in bits/s
             # Subtract our aiming threshhold because we want to come in undersized
@@ -671,7 +667,7 @@ class Project:
             print(f"We're aiming for a bitrate between {target_bitrate_w_threshhold} and {target_bitrate} ({constants.THRESHHOLD * 100}% within target).\nOur fine tuning model estimates a crf of {self.current_crf}")
         else:
             print("We're going to use the naiive method to creep up on our target this pass")
-            increment = .25  # 25% of our error for linear model
+            increment = .25  # 25% of our error
             if self.last_percent_off > 0:
                 # If we're oversized we need a big jump to get undersized
                 # double change to get us undersized

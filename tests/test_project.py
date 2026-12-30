@@ -6,6 +6,7 @@ import pytest
 import project as project_module
 from conftest import audio, media_info, text
 from errors import PipelineError
+from models import Model, ModelType
 from project import Project
 
 
@@ -189,8 +190,14 @@ def test_state_numbers_never_change():
         "NEW": 1, "AUDIO": 3, "SUBS": 4, "PROFILE": 5, "PROCESSING": 6, "DONE": 7}
 
 
-def test_saved_models_refer_to_their_function_by_name(make_project):
-    assert b"linear_function" in pickle.dumps(make_project().fine_tune_model)
+def test_models_saved_with_a_linear_fit_are_refitted():
+    old, new = Model(ModelType.LINEAR), Model(ModelType.EXPONENTIAL)
+    for model in (old, new):
+        for crf, bitrate in ((30, 3_800_000), (25, 7_000_000), (20, 15_300_000)):
+            model.add_data_point(crf, bitrate)
+    loaded = pickle.loads(pickle.dumps(old))
+    assert loaded.modeltype is ModelType.EXPONENTIAL
+    assert loaded.params == new.params
 
 
 # --- setup -----------------------------------------------------------------

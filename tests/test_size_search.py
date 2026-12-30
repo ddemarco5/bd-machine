@@ -7,6 +7,7 @@ import pytest
 
 import constants
 from errors import PipelineError
+from models import Model, ModelType
 
 MINUTE = 60_000
 
@@ -52,14 +53,27 @@ def test_search_settles_undersized(make_project, k, ideal, start):
     assert proj._on_target() or proj.crf_results.get(one_better, 0) > 0
 
 
-def test_short_content_needing_a_very_low_crf(make_project, monkeypatch):
-    """Extrapolating a line from far away used to crash the fine-tuning."""
-    monkeypatch.setattr(constants, "MAX_PASSES", 20)
+@pytest.mark.parametrize("k, ideal, start", [
+    (0.12, 7.1, 20), # short content, which can use a very low CRF
+    (0.12, 7.1, 30),
+    (0.16, 34, 10),
+    (0.39, 7.1, 24),
+])
+def test_finds_a_far_away_answer_quickly(make_project, k, ideal, start):
     proj = make_project()
-    Disc(proj, steep(0.12, 7.1))
-    proj.process_project(crf_hint=20)
+    disc = Disc(proj, steep(k, ideal))
+    proj.process_project(crf_hint=start)
     assert proj.project_state is proj.state.DONE
-    assert -0.1 < proj.last_percent_off <= 0
+    assert len(disc.tried) <= 7
+
+
+@pytest.mark.parametrize("bitrate", [1_000, 10**12])
+def test_model_can_be_solved_for_any_bitrate(bitrate):
+    """The answer can be a CRF that doesn't exist, which gets clamped later."""
+    model = Model(ModelType.EXPONENTIAL)
+    for crf, measured in PROFILED.items():
+        model.add_data_point(crf, measured)
+    assert model.bitrate_given_crf(model.crf_given_bitrate(bitrate)) == pytest.approx(bitrate)
 
 
 def test_every_crf_stays_in_range(make_project):
@@ -141,9 +155,11 @@ PROFILED = {30.0: 3_813_884, 26.75: 5_713_022, 23.5: 8_674_860, 20.0: 15_348_654
 
 
 @pytest.mark.parametrize("minutes, expected", [
-    (45, 20.0),   # would fit at any quality, used to crash
-    (172, 20.0),  # don't extrapolate past what we profiled
-    (300, 22.75),
+    (1, 1.0),       # would fit at any quality, used to crash
+    (45, 8.5),
+    (172, 18.25),
+    (300, 22.25),
+    (10_000, 40.0), # won't fit at any quality we'd want
 ])
 def test_first_guess(make_project, minutes, expected):
     proj = make_project()
