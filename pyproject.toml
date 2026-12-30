@@ -1,0 +1,13 @@
+[project]
+name = "bd-machine"
+version = "0.1.0"
+description = "Encode video projects to fit on a Blu-ray disc"
+requires-python = ">=3.14"
+dependencies = [
+    "blessed>=1.53.0",
+    "numpy>=2.6.0",
+    "pymediainfo>=8.0.0",
+    "pyyaml>=6.0.5",
+    "scipy>=1.18.1",
+    "srt>=3.5.3",
+]
